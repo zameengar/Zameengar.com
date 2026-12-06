@@ -6,8 +6,18 @@
   function = "property-og"
   path = "/properties/*"
 
+[[edge_functions]]
+  function = "rss"
+  path = "/rss.xml"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
 
+
+# Built files have content hashes in their names, so they can be cached for a year
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

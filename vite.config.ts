@@ -9,9 +9,20 @@ export default defineConfig({
         react(),
         Sitemap({
             hostname: 'https://zameengar.com',
-            dynamicRoutes: ['/about', '/advertise', '/contact', '/privacy', '/properties', '/terms']
+            dynamicRoutes: ['/about', '/agents', '/area-guides', '/blog', '/contact', '/faq', '/price-index', '/privacy', '/projects', '/properties', '/terms', '/tools']
         })
     ],
+    build: {
+        rollupOptions: {
+            output: {
+                // Libraries change rarely, so returning visitors keep them cached between releases
+                manualChunks: {
+                    react: ['react', 'react-dom', 'react-router-dom'],
+                    supabase: ['@supabase/supabase-js'],
+                },
+            },
+        },
+    },
     resolve: {
         alias: {
             '@': path.resolve(__dirname, './src'),

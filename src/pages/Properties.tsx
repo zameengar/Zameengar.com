@@ -1,275 +1,295 @@
-import { useState, useEffect } from 'react';
-import { Header } from '../components/layout/Header';
-import { Footer } from '../components/layout/Footer';
-import { Button } from '../components/ui/button';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { supabase } from '../lib/supabase';
-
+import { SlidersHorizontal, X, ChevronLeft, ChevronRight, BookmarkPlus, List, LayoutGrid, Search } from 'lucide-react';
 import SEO from '../components/SEO';
+import { PropertyCard } from '../components/PropertyCard';
+import { PropertyRow } from '../components/PropertyRow';
+import { CardSkeletons, EmptyState } from '../components/ui/bits';
+import { PAGE_SIZE, readFilters, searchProperties, toSearchString, type FilterKey, type Filters } from '../lib/search';
+import { AREA_UNITS, PROPERTY_TYPES, SORT_OPTIONS } from '../lib/constants';
+import { formatPrice } from '../lib/format';
+import { useCities, useLocalities } from '../lib/hooks';
+import { SEARCHES_KEY, useLocalList, type SavedSearch } from '../lib/localStore';
+import { useUI } from '../contexts/UIContext';
+import type { Property } from '../lib/types';
 
-export default function Properties() {
-    const [searchParams, setSearchParams] = useSearchParams();
+export function describeSearch(f: Filters) {
+    const parts = [
+        f.type ? `${f.type}s` : 'Properties',
+        f.purpose ? `for ${f.purpose}` : '',
+        f.city || f.location ? 'in ' + [f.location, f.city].filter(Boolean).join(', ') : '',
+    ];
+    return parts.filter(Boolean).join(' ');
+}
 
-    const [properties, setProperties] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
+const CHIP_LABELS: Record<FilterKey, (v: string, f: Filters) => string> = {
+    q: v => `“${v}”`,
+    city: v => v,
+    location: v => v,
+    purpose: v => `For ${v}`,
+    type: v => v,
+    listedBy: v => `By ${v}`,
+    minPrice: v => `From ${formatPrice(v)}`,
+    maxPrice: v => `Up to ${formatPrice(v)}`,
+    beds: v => `${v}+ beds`,
+    baths: v => `${v}+ baths`,
+    minArea: (v, f) => `Min ${v} ${f.unit ?? 'Marla'}`,
+    maxArea: (v, f) => `Max ${v} ${f.unit ?? 'Marla'}`,
+    unit: () => '',
+    verified: () => 'Verified only',
+    furnished: () => 'Furnished',
+};
 
-    // Filters state - initialize from URL params
-    const [city, setCity] = useState(searchParams.get('city') || '');
-    const [purpose, setPurpose] = useState('All');
-    const [propertyType, setPropertyType] = useState(searchParams.get('type') || 'All');
-    const [listedBy, setListedBy] = useState('All');
-    const [minPrice, setMinPrice] = useState('');
-    const [maxPrice, setMaxPrice] = useState('');
+function FilterForm({ applied, onApply, onReset }: { applied: Filters; onApply: (f: Filters) => void; onReset: () => void }) {
+    const cities = useCities();
+    const [draft, setDraft] = useState<Filters>(applied);
+    const key = toSearchString(applied);
+    // Keep the form in step with the URL (header links, back button, removed chips)
+    useEffect(() => setDraft(applied), [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // New Advanced Filters
-    const [bedrooms, setBedrooms] = useState('');
-    const [bathrooms, setBathrooms] = useState('');
-    const [minArea, setMinArea] = useState('');
-    const [maxArea, setMaxArea] = useState('');
-    const [sort, setSort] = useState('newest');
-    const [showMobileFilters, setShowMobileFilters] = useState(false);
-
-    useEffect(() => {
-        // Read URL changes to sync state when navigating from Home
-        const cityParam = searchParams.get('city') || '';
-        const typeParam = searchParams.get('type') || 'All';
-
-        if (cityParam !== city || typeParam !== propertyType) {
-            setCity(cityParam);
-            setPropertyType(typeParam);
-        }
-
-        fetchProperties();
-    }, [searchParams]);
-
-    const handleApplyFilters = () => {
-        // Update URL to match filters without full reload
-        const params = new URLSearchParams();
-        if (city) params.set('city', city);
-        if (propertyType !== 'All') params.set('type', propertyType);
-
-        setSearchParams(params);
-        fetchProperties();
+    const set = (k: FilterKey) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+        const el = e.target;
+        const value = el instanceof HTMLInputElement && el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value;
+        setDraft(d => ({ ...d, [k]: value }));
     };
 
-    const fetchProperties = async () => {
-        setLoading(true);
-        let query = supabase
-            .from('properties')
-            .select(`
-                *,
-                property_images(image_url, is_primary)
-            `)
-            .eq('status', 'approved');
-
-        // Apply filters
-        if (purpose !== 'All') query = query.eq('purpose', purpose);
-        if (propertyType !== 'All') query = query.eq('property_type', propertyType);
-        if (listedBy !== 'All') query = query.eq('listed_by_type', listedBy.toLowerCase());
-        if (city) query = query.ilike('city', `%${city}%`);
-        if (minPrice) query = query.gte('price', parseFloat(minPrice));
-        if (maxPrice) query = query.lte('price', parseFloat(maxPrice));
-
-        if (bedrooms) query = query.gte('bedrooms', parseInt(bedrooms));
-        if (bathrooms) query = query.gte('bathrooms', parseInt(bathrooms));
-        if (minArea) query = query.gte('area_value', parseFloat(minArea));
-        if (maxArea) query = query.lte('area_value', parseFloat(maxArea));
-
-        // Apply sorting
-        if (sort === 'newest') query = query.order('is_featured', { ascending: false }).order('created_at', { ascending: false });
-        else if (sort === 'oldest') query = query.order('is_featured', { ascending: false }).order('created_at', { ascending: true });
-        else if (sort === 'price-asc') query = query.order('is_featured', { ascending: false }).order('price', { ascending: true });
-        else if (sort === 'price-desc') query = query.order('is_featured', { ascending: false }).order('price', { ascending: false });
-        else query = query.order('is_featured', { ascending: false }).order('created_at', { ascending: false }); // default fallback
-
-        const { data, error } = await query;
-        if (!error && data) {
-            setProperties(data);
-        } else {
-            console.error('Error fetching properties', error);
-        }
-        setLoading(false);
-    };
+    const localities = useLocalities(draft.city);
+    const range = (label: string, min: FilterKey, max: FilterKey) => (
+        <div>
+            <span className="label">{label}</span>
+            <div className="flex gap-2">
+                <input className="input" type="number" min={0} placeholder="Min" aria-label={`Minimum ${label}`} value={draft[min] ?? ''} onChange={set(min)} />
+                <input className="input" type="number" min={0} placeholder="Max" aria-label={`Maximum ${label}`} value={draft[max] ?? ''} onChange={set(max)} />
+            </div>
+        </div>
+    );
 
     return (
-        <div className="min-h-screen bg-gray-50 flex flex-col">
-            <SEO
-                title="Properties"
-                description="Browse thousands of properties for sale and rent across Pakistan on Zameengar."
-                url="https://zameengar.com/properties"
-            />
-            <Header />
-            <div className="max-w-7xl mx-auto px-4 w-full py-6 md:py-8 flex flex-col md:flex-row gap-6">
-                {/* Mobile Filter Toggle Button */}
-                <div className="md:hidden flex items-center justify-between bg-white p-4 rounded-xl border shadow-sm">
-                    <div>
-                        <div className="font-bold text-gray-900">{properties.length} Properties Found</div>
-                        <div className="text-xs text-gray-500">Filter by location, price, rooms</div>
-                    </div>
-                    <Button
-                        type="button"
-                        onClick={() => setShowMobileFilters(!showMobileFilters)}
-                        variant="outline"
-                        className="border-green-600 text-green-700 hover:bg-green-50 text-sm"
-                    >
-                        {showMobileFilters ? 'Hide Filters' : 'Filter Search'}
-                    </Button>
-                </div>
+        <form onSubmit={e => { e.preventDefault(); onApply(draft); }} className="space-y-4">
+            <label className="block"><span className="label">Keyword / Ad ID</span>
+                <input className="input" placeholder="Society, block, #12…" value={draft.q ?? ''} onChange={set('q')} />
+            </label>
+            <label className="block"><span className="label">Purpose</span>
+                <select className="input" value={draft.purpose ?? ''} onChange={set('purpose')}>
+                    <option value="">Buy or rent</option>
+                    <option value="Sale">Buy</option>
+                    <option value="Rent">Rent</option>
+                </select>
+            </label>
+            <label className="block"><span className="label">City</span>
+                <input className="input" list="city-options" placeholder="Any city" value={draft.city ?? ''} onChange={set('city')} />
+                <datalist id="city-options">{cities.map(c => <option key={c} value={c} />)}</datalist>
+            </label>
+            <label className="block"><span className="label">Location</span>
+                <input className="input" list="locality-filter" placeholder={draft.city ? 'Locality or society' : 'Choose a city for suggestions'} value={draft.location ?? ''} onChange={set('location')} />
+                <datalist id="locality-filter">{localities.map(l => <option key={l} value={l} />)}</datalist>
+            </label>
+            <label className="block"><span className="label">Property type</span>
+                <select className="input" value={draft.type ?? ''} onChange={set('type')}>
+                    <option value="">All types</option>
+                    {PROPERTY_TYPES.map(t => <option key={t}>{t}</option>)}
+                </select>
+            </label>
+            {range('Price (PKR)', 'minPrice', 'maxPrice')}
+            <label className="block"><span className="label">Area unit</span>
+                <select className="input" value={draft.unit ?? 'Marla'} onChange={set('unit')}>
+                    {AREA_UNITS.map(u => <option key={u}>{u}</option>)}
+                </select>
+            </label>
+            {range('Area', 'minArea', 'maxArea')}
+            <div className="grid grid-cols-2 gap-2">
+                {(['beds', 'baths'] as const).map(k => (
+                    <label key={k}><span className="label">{k === 'beds' ? 'Beds' : 'Baths'}</span>
+                        <select className="input" value={draft[k] ?? ''} onChange={set(k)}>
+                            <option value="">Any</option>
+                            {[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={n}>{n}+</option>)}
+                        </select>
+                    </label>
+                ))}
+            </div>
+            <label className="block"><span className="label">Listed by</span>
+                <select className="input" value={draft.listedBy ?? ''} onChange={set('listedBy')}>
+                    <option value="">Anyone</option>
+                    <option value="owner">Owner</option>
+                    <option value="dealer">Dealer</option>
+                    <option value="agency">Agency</option>
+                </select>
+            </label>
+            <div className="space-y-2 text-sm font-semibold text-slate-600">
+                {([['verified', 'Verified listings only'], ['furnished', 'Furnished only']] as const).map(([k, label]) => (
+                    <label key={k} className="flex cursor-pointer items-center gap-2">
+                        <input type="checkbox" className="h-4 w-4 accent-brand-700" checked={!!draft[k]} onChange={set(k)} /> {label}
+                    </label>
+                ))}
+            </div>
+            <div className="flex gap-2 pt-1">
+                <button type="submit" className="btn-primary flex-1"><Search className="h-4 w-4" /> Search</button>
+                <button type="button" onClick={onReset} className="btn-outline">Reset</button>
+            </div>
+        </form>
+    );
+}
 
-                {/* Filters Sidebar */}
-                <aside className={`${showMobileFilters ? 'block' : 'hidden'} md:block w-full md:w-64 bg-white p-5 sm:p-6 rounded-xl shadow-sm border h-fit sticky top-20 z-20`}>
-                    <div className="flex justify-between items-center mb-6">
-                        <h2 className="font-bold text-xl text-gray-800">Filter Search</h2>
-                        {showMobileFilters && (
-                            <button
-                                type="button"
-                                onClick={() => setShowMobileFilters(false)}
-                                className="md:hidden text-xs text-gray-500 hover:text-gray-800 font-semibold uppercase tracking-wider"
-                            >
-                                Close
-                            </button>
-                        )}
-                    </div>
-                    <div className="space-y-5">
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 block mb-1">City / Location</label>
-                            <input value={city} onChange={e => setCity(e.target.value)} type="text" placeholder="e.g. Lahore" className="w-full border rounded-lg p-2 text-sm bg-white outline-none focus:ring-2 focus:ring-green-500" />
-                        </div>
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 block mb-1">Purpose</label>
-                            <select value={purpose} onChange={e => setPurpose(e.target.value)} className="w-full border rounded-lg p-2 text-sm bg-white outline-none focus:ring-2 focus:ring-green-500">
-                                <option>All</option>
-                                <option>Sale</option>
-                                <option>Rent</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 block mb-1">Property Type</label>
-                            <select value={propertyType} onChange={e => setPropertyType(e.target.value)} className="w-full border rounded-lg p-2 text-sm bg-white outline-none focus:ring-2 focus:ring-green-500">
-                                <option>All</option>
-                                <option>House</option>
-                                <option>Apartment</option>
-                                <option>Plot</option>
-                                <option>Commercial</option>
-                                <option>Farmhouse</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 block mb-1">Listed By</label>
-                            <select value={listedBy} onChange={e => setListedBy(e.target.value)} className="w-full border rounded-lg p-2 text-sm bg-white outline-none focus:ring-2 focus:ring-green-500">
-                                <option>All</option>
-                                <option value="owner">Owner</option>
-                                <option value="dealer">Dealer</option>
-                                <option value="agency">Agency</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 block mb-1">Price Range (PKR)</label>
-                            <div className="flex gap-2">
-                                <input value={minPrice} onChange={e => setMinPrice(e.target.value)} type="number" placeholder="Min" className="w-full border rounded-lg p-2 text-sm outline-none focus:ring-2 focus:ring-green-500" />
-                                <input value={maxPrice} onChange={e => setMaxPrice(e.target.value)} type="number" placeholder="Max" className="w-full border rounded-lg p-2 text-sm outline-none focus:ring-2 focus:ring-green-500" />
-                            </div>
-                        </div>
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 block mb-1">Min Rooms</label>
-                            <div className="flex gap-2">
-                                <input value={bedrooms} onChange={e => setBedrooms(e.target.value)} type="number" placeholder="Beds" className="w-full border rounded-lg p-2 text-sm outline-none focus:ring-2 focus:ring-green-500" />
-                                <input value={bathrooms} onChange={e => setBathrooms(e.target.value)} type="number" placeholder="Baths" className="w-full border rounded-lg p-2 text-sm outline-none focus:ring-2 focus:ring-green-500" />
-                            </div>
-                        </div>
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 block mb-1">Area Range</label>
-                            <div className="flex gap-2">
-                                <input value={minArea} onChange={e => setMinArea(e.target.value)} type="number" placeholder="Min" className="w-full border rounded-lg p-2 text-sm outline-none focus:ring-2 focus:ring-green-500" />
-                                <input value={maxArea} onChange={e => setMaxArea(e.target.value)} type="number" placeholder="Max" className="w-full border rounded-lg p-2 text-sm outline-none focus:ring-2 focus:ring-green-500" />
-                            </div>
-                        </div>
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 block mb-1">Sort By</label>
-                            <select value={sort} onChange={e => setSort(e.target.value)} className="w-full border rounded-lg p-2 text-sm bg-white outline-none focus:ring-2 focus:ring-green-500">
-                                <option value="newest">Newest First</option>
-                                <option value="oldest">Oldest First</option>
-                                <option value="price-asc">Price: Low to High</option>
-                                <option value="price-desc">Price: High to Low</option>
-                            </select>
-                        </div>
-                        <Button
-                            onClick={() => {
-                                handleApplyFilters();
-                                setShowMobileFilters(false);
-                            }}
-                            className="w-full bg-green-700 hover:bg-green-800 py-3 text-sm font-semibold mt-2 cursor-pointer"
-                        >
-                            Apply Filters
-                        </Button>
+export default function Properties() {
+    const [params, setParams] = useSearchParams();
+    const filters = readFilters(params);
+    const sort = params.get('sort') || 'newest';
+    const page = Math.max(1, Number(params.get('page')) || 1);
+    const view = params.get('view') === 'grid' ? 'grid' : 'list';
+
+    const [result, setResult] = useState<{ items: Property[]; total: number }>({ items: [], total: 0 });
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
+    const [drawer, setDrawer] = useState(false);
+    const [saved, updateSaved] = useLocalList<SavedSearch>(SEARCHES_KEY);
+    const { toast, prompt } = useUI();
+
+    const filterString = toSearchString(filters);
+
+    useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
+        setError('');
+        searchProperties(readFilters(new URLSearchParams(filterString)), sort, page)
+            .then(r => { if (!cancelled) setResult(r); })
+            .catch(e => {
+                if (cancelled) return;
+                console.error(e);
+                setResult({ items: [], total: 0 });
+                setError('Could not load properties. Check your connection and try again.');
+            })
+            .finally(() => { if (!cancelled) setLoading(false); });
+        return () => { cancelled = true; };
+    }, [filterString, sort, page]);
+
+    const navigateTo = (next: Filters, extra: { sort?: string; page?: number; view?: string } = {}) => {
+        const hasArea = next.minArea || next.maxArea;
+        setParams(toSearchString({ ...next, unit: hasArea ? next.unit || 'Marla' : undefined }, {
+            sort: (extra.sort ?? sort) === 'newest' ? '' : extra.sort ?? sort,
+            view: (extra.view ?? view) === 'grid' ? 'grid' : '',
+            page: extra.page && extra.page > 1 ? String(extra.page) : '',
+        }));
+    };
+
+    const saveSearch = async () => {
+        const name = await prompt({
+            title: 'Save this search',
+            input: { label: 'Name', defaultValue: describeSearch(filters) },
+            confirmLabel: 'Save',
+        });
+        if (!name?.trim()) return;
+        updateSaved(() => [{ name: name.trim(), query: filterString, createdAt: new Date().toISOString() }, ...saved.filter(s => s.query !== filterString)].slice(0, 20));
+        toast('Search saved. Find it in your dashboard under Saved Searches.');
+    };
+
+    const pages = Math.ceil(result.total / PAGE_SIZE);
+    const chips = (Object.entries(filters) as [FilterKey, string][]).filter(([k, v]) => v && k !== 'unit');
+    const title = describeSearch(filters);
+
+    return (
+        <div className="container-x py-6">
+            <SEO title={title} description="Browse properties for sale and rent across Pakistan on Zameengar." url="https://zameengar.com/properties" />
+            <nav className="mb-3 text-xs font-semibold text-slate-400" aria-label="Breadcrumb">
+                <Link to="/" className="hover:text-brand-700">Home</Link> / <Link to="/properties" className="hover:text-brand-700">Properties</Link>
+                {filters.city && <> / {filters.city}</>}
+            </nav>
+
+            <div className="flex gap-6">
+                <aside className="hidden w-72 shrink-0 lg:block">
+                    <div className="card p-5">
+                        <h2 className="mb-4 text-lg font-extrabold">Filters</h2>
+                        <FilterForm applied={filters} onApply={f => navigateTo(f)} onReset={() => setParams('')} />
                     </div>
                 </aside>
 
-                {/* Properties Grid */}
-                <main className="flex-1">
-                    <div className="hidden md:flex justify-between items-center mb-6">
-                        <h1 className="text-2xl font-bold text-gray-900">
-                            {properties.length} Properties Found
-                        </h1>
+                <div className="min-w-0 flex-1">
+                    <h1 className="text-2xl font-extrabold">{title}</h1>
+                    <p className="text-sm text-slate-500" aria-live="polite">
+                        {loading ? 'Searching…' : `${result.total} ${result.total === 1 ? 'property' : 'properties'} found`}
+                    </p>
+
+                    <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
+                        {['', ...PROPERTY_TYPES].map(t => (
+                            <button key={t} onClick={() => navigateTo({ ...filters, type: t })}
+                                className={`shrink-0 ${(filters.type ?? '') === t ? 'chip-on' : 'chip-off'}`}>
+                                {t || 'All types'}
+                            </button>
+                        ))}
                     </div>
 
-                    {loading ? (
-                        <div className="flex items-center justify-center h-64 text-gray-500">
-                            Loading properties...
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <button onClick={() => setDrawer(true)} className="btn-outline lg:hidden">
+                            <SlidersHorizontal className="h-4 w-4" /> Filters{chips.length > 0 && ` (${chips.length})`}
+                        </button>
+                        <select aria-label="Sort by" className="input min-w-0 flex-1 sm:!w-auto sm:flex-none" value={sort} onChange={e => navigateTo(filters, { sort: e.target.value })}>
+                            {SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </select>
+                        <button onClick={saveSearch} className="btn-outline"><BookmarkPlus className="h-4 w-4" /> <span className="sr-only sm:not-sr-only">Save search</span></button>
+                        <div className="ml-auto hidden rounded-xl border border-slate-200 bg-white p-1 sm:flex">
+                            {([['list', List], ['grid', LayoutGrid]] as const).map(([v, Icon]) => (
+                                <button key={v} onClick={() => navigateTo(filters, { view: v, page })} aria-label={`${v} view`} aria-pressed={view === v}
+                                    className={`rounded-lg p-1.5 ${view === v ? 'bg-brand-700 text-white' : 'text-slate-400'}`}>
+                                    <Icon className="h-4 w-4" />
+                                </button>
+                            ))}
                         </div>
-                    ) : properties.length === 0 ? (
-                        <div className="bg-white rounded-xl border p-12 text-center text-gray-500">
-                            No properties match your exact search criteria. Try removing some filters.
-                        </div>
-                    ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 gap-6">
-                            {properties.map((item) => {
-                                const primaryImage = item.property_images?.find((img: any) => img.is_primary)?.image_url ||
-                                    item.property_images?.[0]?.image_url;
-                                return (
-                                    <div key={item.id} className="bg-white rounded-xl shadow-sm border overflow-hidden group flex flex-col cursor-pointer transition hover:shadow-md">
-                                        <div className="h-56 bg-gray-200 relative overflow-hidden">
-                                            {primaryImage ? (
-                                                <img src={primaryImage} alt={item.title} className="w-full h-full object-cover transition-transform group-hover:scale-105" />
-                                            ) : (
-                                                <div className="w-full h-full flex items-center justify-center text-gray-400">No Image</div>
-                                            )}
-                                            <div className="absolute top-3 left-3 bg-green-700/90 backdrop-blur text-white text-xs font-bold px-3 py-1.5 rounded-full shadow-sm">
-                                                For {item.purpose}
-                                            </div>
-                                            {item.is_featured && (
-                                                <div className="absolute top-3 left-[90px] md:left-24 bg-yellow-500 text-white text-xs font-bold px-3 py-1.5 rounded-full shadow-sm">
-                                                    Featured
-                                                </div>
-                                            )}
-                                            {item.is_verified && (
-                                                <div className="absolute top-3 right-3 bg-blue-600 text-white text-xs font-bold px-3 py-1.5 rounded-full shadow-sm flex items-center gap-1">
-                                                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                                                    Verified
-                                                </div>
-                                            )}
-                                        </div>
-                                        <div className="p-5 flex flex-col flex-1">
-                                            <div className="text-xl font-bold text-green-700 mb-1">PKR {item.price.toLocaleString()}</div>
-                                            <h3 className="text-gray-900 font-bold mb-2 line-clamp-1">{item.title}</h3>
-                                            <div className="text-sm text-gray-500 mb-4 line-clamp-1 flex-1">{item.city}</div>
-                                            <div className="flex gap-3 text-sm text-gray-600 border-t pt-3 mb-4">
-                                                {item.bedrooms > 0 && <span className="flex items-center gap-1 font-medium">{item.bedrooms} Beds</span>}
-                                                {item.bathrooms > 0 && <span className="flex items-center gap-1 font-medium">{item.bathrooms} Baths</span>}
-                                                <span className="flex items-center gap-1 font-medium">{item.area_value} {item.area_unit}</span>
-                                            </div>
-                                            <Link to={`/properties/${item.id}`} className="mt-auto">
-                                                <Button className="w-full bg-gray-50 text-gray-900 border hover:bg-green-50 hover:text-green-700 hover:border-green-200">View Details</Button>
-                                            </Link>
-                                        </div>
-                                    </div>
-                                );
-                            })}
+                    </div>
+
+                    {chips.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                            {chips.map(([k, v]) => (
+                                <button key={k} onClick={() => navigateTo({ ...filters, [k]: undefined })}
+                                    className="badge bg-brand-100 normal-case text-brand-800 hover:bg-brand-200">
+                                    {CHIP_LABELS[k](v, filters)} <X className="h-3 w-3" />
+                                </button>
+                            ))}
+                            <button onClick={() => setParams('')} className="text-xs font-bold text-slate-500 underline">Clear all</button>
                         </div>
                     )}
-                </main>
+
+
+                    <div className="mt-5">
+                        {loading ? (
+                            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3"><CardSkeletons /></div>
+                        ) : error ? (
+                            <EmptyState title="Something went wrong" text={error} />
+                        ) : result.items.length === 0 ? (
+                            <EmptyState title="No matching properties" text="Try a wider price or area range, or remove some filters."
+                                action={<button onClick={() => setParams('')} className="btn-primary">Show all properties</button>} />
+                        ) : view === 'grid' ? (
+                            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+                                {result.items.map(p => <PropertyCard key={p.id} property={p} />)}
+                            </div>
+                        ) : (
+                            <div className="space-y-4">{result.items.map(p => <PropertyRow key={p.id} property={p} />)}</div>
+                        )}
+                    </div>
+
+                    {pages > 1 && (
+                        <nav className="mt-8 flex items-center justify-center gap-3" aria-label="Pagination">
+                            <button className="btn-outline" disabled={page <= 1} onClick={() => { navigateTo(filters, { page: page - 1 }); window.scrollTo(0, 0); }}>
+                                <ChevronLeft className="h-4 w-4" /> Previous
+                            </button>
+                            <span className="text-sm font-semibold">Page {page} of {pages}</span>
+                            <button className="btn-outline" disabled={page >= pages} onClick={() => { navigateTo(filters, { page: page + 1 }); window.scrollTo(0, 0); }}>
+                                Next <ChevronRight className="h-4 w-4" />
+                            </button>
+                        </nav>
+                    )}
+                </div>
             </div>
-            <Footer />
+
+            {drawer && (
+                <div className="fixed inset-0 z-[120] bg-ink/60 lg:hidden" onClick={() => setDrawer(false)}>
+                    <div className="absolute inset-y-0 right-0 w-full max-w-sm overflow-y-auto bg-white p-5" onClick={e => e.stopPropagation()}>
+                        <div className="mb-4 flex items-center justify-between">
+                            <h2 className="text-lg font-extrabold">Filters</h2>
+                            <button onClick={() => setDrawer(false)} aria-label="Close filters"><X className="h-6 w-6" /></button>
+                        </div>
+                        <FilterForm applied={filters} onApply={f => { navigateTo(f); setDrawer(false); }} onReset={() => { setParams(''); setDrawer(false); }} />
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

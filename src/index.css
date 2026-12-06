@@ -1,3 +1,92 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html { scroll-behavior: smooth; }
+  body { @apply bg-[#f7f9f8] font-sans text-slate-700 antialiased; }
+  h1, h2, h3, h4 { @apply tracking-tight text-ink; }
+  :focus-visible { @apply outline outline-2 outline-offset-2 outline-brand-500; }
+}
+
+@layer components {
+  .container-x { @apply mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8; }
+
+  .btn { @apply inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold transition active:scale-[.98] disabled:pointer-events-none disabled:opacity-50; }
+  .btn-primary { @apply btn bg-brand-700 text-white shadow-sm hover:bg-brand-800; }
+  .btn-accent { @apply btn bg-accent-400 text-ink shadow-sm hover:bg-accent-300; }
+  .btn-outline { @apply btn border border-slate-200 bg-white text-slate-700 hover:border-brand-600 hover:text-brand-700; }
+  .btn-ghost { @apply btn text-slate-600 hover:bg-slate-100; }
+  .btn-danger { @apply btn bg-red-600 text-white hover:bg-red-700; }
+  .btn-dark { @apply btn bg-ink text-white hover:bg-slate-800; }
+  .btn-sm { @apply rounded-lg px-3 py-1.5 text-xs; }
+
+  .input { @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-base text-slate-800 sm:text-sm outline-none transition placeholder:text-slate-400 focus:border-brand-500 focus:ring-4 focus:ring-brand-500/10 disabled:bg-slate-50; }
+  select.input { @apply cursor-pointer pr-8; }
+  .label { @apply mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-500; }
+
+  .card { @apply rounded-2xl border border-slate-200/70 bg-white shadow-card; }
+  .badge { @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide; }
+  .chip { @apply inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-sm font-medium transition; }
+  .chip-on { @apply chip border-brand-700 bg-brand-700 text-white; }
+  .chip-off { @apply chip border-slate-200 bg-white text-slate-600 hover:border-brand-500 hover:text-brand-700; }
+  .section-title { @apply text-2xl font-extrabold sm:text-3xl; }
+  .th { @apply px-4 py-3 text-left text-xs font-bold uppercase tracking-wide text-slate-500; }
+  .td { @apply px-4 py-3 align-middle; }
+
+  /* Blog / long-form content */
+  .rich { @apply leading-8 text-slate-700; }
+  .rich h2 { @apply mb-3 mt-8 text-2xl font-bold; }
+  .rich h3 { @apply mb-2 mt-6 text-xl font-bold; }
+  .rich p { @apply my-4; }
+  .rich a { @apply text-brand-700 underline; }
+  .rich ul { @apply my-4 list-disc pl-6; }
+  .rich ol { @apply my-4 list-decimal pl-6; }
+  .rich img { @apply my-6 h-auto max-w-full rounded-xl; }
+  .rich blockquote { @apply my-6 border-l-4 border-brand-500 pl-4 italic; }
+  .rich table { @apply my-6 block w-full overflow-x-auto; }
+  .rich td, .rich th { @apply border border-slate-200 px-3 py-2; }
+  .rich iframe { @apply max-w-full; }
+}
+
+/* Fingers need bigger targets than a mouse pointer */
+@media (pointer: coarse) {
+  .btn, .input { min-height: 44px; }
+  .btn-sm, .chip-on, .chip-off { min-height: 40px; }
+}
+
+body { -webkit-tap-highlight-color: transparent; }
+img { max-width: 100%; }
+
+/* Dark mode: re-colour the light surfaces and text used across the site */
+html.dark { color-scheme: dark; }
+html.dark body { background: #0b1210; color: #cbd5d1; }
+html.dark :is(.bg-white, .card, .input, .btn-outline, .chip-off, .bg-white\/90, .bg-white\/95):not(:is(.badge, .text-ink.bg-white)) { background-color: #131d1a; }
+html.dark :is(.bg-slate-50, .bg-slate-100, .bg-brand-50, .bg-accent-50, .bg-red-50) { background-color: #1b2724; }
+html.dark .bg-slate-200 { background-color: #2a3835; }
+html.dark :is(.border-slate-100, .border-slate-200, .border-slate-200\/70, .card, .input, .btn-outline, .chip-off) { border-color: #263431; }
+html.dark :is(.text-ink, .text-slate-800, .text-slate-900, h1, h2, h3, h4):not(:is(.text-white, [class*="text-white"], [class*="bg-accent-"], .btn-accent, footer h4)) { color: #f1f5f3; }
+html.dark :is(.text-slate-700, .text-slate-600, .btn-outline, .btn-ghost, .chip-off):not(.text-red-600) { color: #cbd5d1; }
+html.dark :is(.text-slate-500, .label) { color: #93a39f; }
+html.dark :is(.text-brand-700, .text-brand-800, .text-brand-900):not(.bg-white) { color: #4ade9f; }
+html.dark .badge.bg-white { color: #0f172a; }
+html.dark :is(.btn-ghost:hover, .hover\:bg-slate-50:hover, .hover\:bg-brand-50:hover) { background-color: #1f2d29; }
+html.dark .btn-dark { background-color: #2a3835; }
+html.dark header h1, html.dark footer h4 { color: #fff; }
+
+/* Wordmark: gradient text, deeper shades on light surfaces, brighter ones on dark */
+.logo-word-1, .logo-word-2 { -webkit-background-clip: text; background-clip: text; color: transparent; }
+.logo-word-1 { background-image: linear-gradient(90deg, #047857, #1d4ed8); }
+.logo-word-2 { background-image: linear-gradient(90deg, #7c3aed, #e11d48, #d97706); }
+:is(html.dark, .logo-on-dark) .logo-word-1 { background-image: linear-gradient(90deg, #34d399, #60a5fa); }
+:is(html.dark, .logo-on-dark) .logo-word-2 { background-image: linear-gradient(90deg, #c4b5fd, #fb7185, #fbbf24); }
+
+@media print {
+  header, footer, .no-print { display: none !important; }
+  body { background: #fff; }
+  .card { box-shadow: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

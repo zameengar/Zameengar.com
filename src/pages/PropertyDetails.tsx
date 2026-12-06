@@ -1,569 +1,483 @@
-import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { Header } from '../components/layout/Header';
-import { Button } from '../components/ui/button';
-import { MapPin, Home as HomeIcon, CheckCircle2, Flag, CheckSquare, XSquare, Heart, Edit, Trash, Phone, MessageCircle, X, ChevronLeft, ChevronRight, ImageIcon, Share2, Copy, Check } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { MapPin, CheckCircle2, Flag, Heart, Pencil, Trash2, Share2, Copy, Printer, GitCompareArrows, BadgeCheck, Eye, BedDouble, Bath, Ruler, Home as HomeIcon, MessageCircle, CheckSquare, XSquare } from 'lucide-react';
+import SEO from '../components/SEO';
+import { Gallery } from '../components/Gallery';
+import { ContactButtons } from '../components/ContactButtons';
+import { can } from '../lib/roles';
+import { AgencyBadge } from '../components/AgencyBadge';
+import { RatingSummary } from '../components/Reviews';
+import { trackEvent, useCustomFields } from '../lib/features';
+import { LoanCalculator } from '../components/LoanCalculator';
+import { PropertyCard, useCompare } from '../components/PropertyCard';
+import { Avatar, EmptyState, Spinner } from '../components/ui/bits';
+import { Modal } from '../components/ui/Modal';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
-import SEO from '../components/SEO';
+import { useFavorites } from '../contexts/FavoritesContext';
+import { useUI } from '../contexts/UIContext';
+import { REPORT_REASONS } from '../lib/constants';
+import { convertArea, formatDate, formatFullPrice, formatPrice, isValidPhone, locationLine, priceSuffix, sortedImages } from '../lib/format';
+import { averagePerMarla, CARD_SELECT, useMarket } from '../lib/hooks';
+import { RECENT_KEY, writeList } from '../lib/localStore';
+import { deleteProperty } from '../lib/properties';
+import { PUBLIC_PROFILE_COLUMNS, type Property, type PublicProfileData } from '../lib/types';
 
-export default function PropertyDetails() {
-    const { id } = useParams();
-    const navigate = useNavigate();
+const SECTIONS = [['overview', 'Overview'], ['description', 'Description'], ['amenities', 'Amenities'], ['finance', 'Home Finance'], ['trends', 'Price Index']];
+
+function PriceTrend({ property }: { property: Property }) {
+    const { rows } = useMarket();
+    const comparable = rows.filter(r => r.city === property.city && r.property_type === property.property_type && r.purpose === property.purpose);
+    const average = averagePerMarla(comparable);
+    const marla = convertArea(property.area_value, property.area_unit, 'Marla');
+    const mine = marla > 0 ? property.price / marla : null;
+
+    if (!average || !mine || comparable.length < 2) {
+        return <p className="text-sm text-slate-500">Not enough comparable listings in {property.city} yet to show a price comparison.</p>;
+    }
+    const diff = Math.round(((mine - average) / average) * 100);
+    return (
+        <div className="grid gap-4 sm:grid-cols-3">
+            <div className="rounded-2xl bg-slate-50 p-4">
+                <div className="text-xs font-bold uppercase text-slate-400">This property / Marla</div>
+                <div className="mt-1 text-xl font-extrabold text-ink">{formatPrice(Math.round(mine))}</div>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-4">
+                <div className="text-xs font-bold uppercase text-slate-400">Average / Marla</div>
+                <div className="mt-1 text-xl font-extrabold text-ink">{formatPrice(Math.round(average))}</div>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-4">
+                <div className="text-xs font-bold uppercase text-slate-400">Compared to average</div>
+                <div className={`mt-1 text-xl font-extrabold ${diff > 0 ? 'text-accent-600' : 'text-brand-700'}`}>
+                    {diff === 0 ? 'At average' : `${Math.abs(diff)}% ${diff > 0 ? 'above' : 'below'}`}
+                </div>
+            </div>
+            <p className="text-xs text-slate-400 sm:col-span-3">Based on {comparable.length} active {property.property_type.toLowerCase()} listings for {property.purpose.toLowerCase()} in {property.city}. Asking prices, not sale prices.</p>
+        </div>
+    );
+}
+
+function InquiryForm({ property }: { property: Property }) {
     const { profile } = useAuth();
-
-    const [property, setProperty] = useState<any>(null);
-    const [images, setImages] = useState<any[]>([]);
-    const [selectedImageIndex, setSelectedImageIndex] = useState<number | null>(null);
-    const [owner, setOwner] = useState<any>(null);
-    const [loading, setLoading] = useState(true);
-
-    const [isFavorite, setIsFavorite] = useState(false);
-    const [savingFav, setSavingFav] = useState(false);
-    const [copied, setCopied] = useState(false);
-
-    const [formName, setFormName] = useState('');
-    const [formPhone, setFormPhone] = useState('');
-    const [formMessage, setFormMessage] = useState('');
+    const { toast } = useUI();
+    const { pathname } = useLocation();
+    const [name, setName] = useState('');
+    const [phone, setPhone] = useState('');
+    const [message, setMessage] = useState('');
     const [sending, setSending] = useState(false);
 
-    const [showReport, setShowReport] = useState(false);
-    const [reportReason, setReportReason] = useState('Spam');
-    const [reportDesc, setReportDesc] = useState('');
-    const [reporting, setReporting] = useState(false);
-
     useEffect(() => {
-        if (id) fetchPropertyData();
-    }, [id]);
+        setName(profile?.full_name ?? '');
+        setPhone(profile?.phone ?? '');
+        setMessage(`I am interested in "${property.title}". Please share more details.`);
+    }, [profile, property.id, property.title]);
 
-    const fetchPropertyData = async () => {
-        setLoading(true);
-        const { data: propData } = await supabase
-            .from('properties')
-            .select('*, property_features(feature_name)')
-            .eq('id', id)
-            .single();
-        if (propData) {
-            setProperty(propData);
-            const { data: imgData } = await supabase.from('property_images').select('*').eq('property_id', id).order('sort_order');
-            if (imgData) setImages(imgData);
-            const { data: ownerData } = await supabase.from('profiles').select('id, full_name, created_at, avatar_url, phone').eq('id', propData.owner_id).single();
-            if (ownerData) setOwner(ownerData);
+    if (!profile) {
+        return (
+            <div className="rounded-xl bg-slate-50 p-4 text-center text-sm">
+                <p className="text-slate-500">Log in to send a message to the advertiser.</p>
+                <Link to={`/login?redirect=${encodeURIComponent(`${pathname}#contact`)}`} className="btn-dark mt-3 w-full">Log in to message</Link>
+            </div>
+        );
+    }
+    if (profile.id === property.owner_id) {
+        return <div className="rounded-xl bg-brand-50 p-4 text-center text-sm text-brand-800"><b>This is your listing.</b><br />Buyers’ messages arrive in your dashboard under Inquiries.</div>;
+    }
+    if (profile.status === 'suspended') {
+        return <div className="rounded-xl bg-red-50 p-4 text-sm text-red-700">Your account is suspended, so you cannot send inquiries.</div>;
+    }
 
-            if (profile) {
-                const { data: favData } = await supabase.from('favorites').select('id').eq('property_id', id).eq('user_id', profile.id).single();
-                if (favData) setIsFavorite(true);
-            }
-        }
-        setLoading(false);
-    };
-
-    const toggleFavorite = async () => {
-        if (!profile) {
-            alert('Please log in to save properties.');
-            navigate('/login');
-            return;
-        }
-        setSavingFav(true);
-        if (isFavorite) {
-            await supabase.from('favorites').delete().eq('property_id', id).eq('user_id', profile.id);
-            setIsFavorite(false);
-        } else {
-            await supabase.from('favorites').insert({ property_id: id, user_id: profile.id });
-            setIsFavorite(true);
-        }
-        setSavingFav(false);
-    };
-
-    const handleAdminDelete = async () => {
-        if (!confirm('Are you sure you want to permanently delete this property?')) return;
-        const { error } = await supabase.from('properties').delete().eq('id', id);
-        if (!error) {
-            alert('Property deleted.');
-            navigate('/admin/properties');
-        } else {
-            alert('Error deleting: ' + error.message);
-        }
-    };
-
-    const handleInquirySubmit = async (e: React.FormEvent) => {
+    const submit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!profile) {
-            alert('Please log in to contact the owner.');
-            navigate('/login');
-            return;
-        }
-        if (!property) return;
-        if (profile.id === property.owner_id) {
-            alert('You cannot inquire about your own property.');
-            return;
-        }
-
+        if (!isValidPhone(phone)) return toast('Please enter a valid phone number.', 'error');
         setSending(true);
         const { error } = await supabase.from('inquiries').insert({
             property_id: property.id,
             sender_id: profile.id,
             receiver_id: property.owner_id,
-            name: formName || profile.full_name,
+            name: name.trim(),
             email: profile.email,
-            phone: formPhone,
-            message: formMessage
+            phone: phone.trim(),
+            message: message.trim(),
         });
-
         setSending(false);
-        if (error) {
-            alert("Error sending inquiry: " + error.message);
-        } else {
-            alert("Inquiry sent successfully!");
-            setFormMessage('');
+        if (error) toast(`Could not send your message: ${error.message}`, 'error');
+        else {
+            toast('Message sent. You can track it under Inquiries → Sent.');
+            setMessage('');
         }
     };
-
-    const handleReportSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!profile) {
-            alert('Please log in to report this property.');
-            navigate('/login');
-            return;
-        }
-
-        setReporting(true);
-        const { error } = await supabase.from('property_reports').insert({
-            property_id: property.id,
-            reported_by: profile.id,
-            reason: reportReason,
-            description: reportDesc,
-            status: 'reviewing'
-        });
-
-        setReporting(false);
-        if (error) {
-            alert('Error submitting report: ' + error.message);
-        } else {
-            alert('Property reported successfully. The admin will review it.');
-            setShowReport(false);
-        }
-    };
-
-    const handleAdminApprove = async () => {
-        const { error } = await supabase.from('properties').update({ status: 'approved' }).eq('id', property.id);
-        if (!error) {
-            alert('Property approved successfully.');
-            fetchPropertyData();
-        } else {
-            alert('Error: ' + error.message);
-        }
-    };
-
-    const handleAdminReject = async () => {
-        const reason = prompt('Enter rejection reason:');
-        if (!reason) return;
-        const { error } = await supabase.from('properties').update({ status: 'rejected', rejection_reason: reason }).eq('id', property.id);
-        if (!error) {
-            alert('Property rejected successfully.');
-            fetchPropertyData();
-        } else {
-            alert('Error: ' + error.message);
-        }
-    };
-
-    if (loading) return <div><Header /><div className="p-10 text-center">Loading property details...</div></div>;
-    if (!property) return <div><Header /><div className="p-10 text-center">Property not found.</div></div>;
-
-    const primaryImage = images.length > 0 ? images[0].image_url : null;
-    const secondaryImages = images.length > 1 ? images.slice(1, 3) : [];
 
     return (
-        <div className="min-h-screen bg-gray-50 flex flex-col">
-            <SEO
-                title={property.title || 'Property Details'}
-                description={property.description ? property.description.substring(0, 150) + "..." : "View this amazing property for sale/rent on Zameengar."}
-                url={`https://zameengar.com/properties/${property.id}`}
-                image={primaryImage || undefined}
-            />
-            <Header />
+        <form onSubmit={submit} className="space-y-3">
+            <input className="input" required placeholder="Your name" aria-label="Your name" value={name} onChange={e => setName(e.target.value)} />
+            <input className="input" required type="tel" placeholder="Phone (03xx-xxxxxxx)" aria-label="Your phone" value={phone} onChange={e => setPhone(e.target.value)} />
+            <textarea className="input" required rows={4} aria-label="Message" placeholder="Your message" value={message} onChange={e => setMessage(e.target.value)} />
+            <button type="submit" disabled={sending} className="btn-dark w-full">{sending ? 'Sending…' : 'Send message'}</button>
+        </form>
+    );
+}
 
-            <main className="max-w-7xl mx-auto px-4 w-full py-8">
-                {profile?.role === 'admin' && property.status === 'pending' && (
-                    <div className="bg-yellow-50 border border-yellow-200 p-4 rounded-xl mb-6 flex justify-between items-center shadow-sm">
-                        <div>
-                            <h3 className="font-bold text-yellow-800">Admin Action Required</h3>
-                            <p className="text-yellow-700 text-sm">This property is pending approval via the admin dashboard.</p>
-                        </div>
-                        <div className="flex gap-3">
-                            <Button onClick={handleAdminApprove} className="bg-green-600 hover:bg-green-700 text-white"><CheckSquare className="w-4 h-4 mr-2" /> Approve</Button>
-                            <Button onClick={handleAdminReject} className="bg-red-600 hover:bg-red-700 text-white"><XSquare className="w-4 h-4 mr-2" /> Reject</Button>
-                        </div>
-                    </div>
-                )}
+function ReportModal({ propertyId, onClose }: { propertyId: string; onClose: () => void }) {
+    const { profile } = useAuth();
+    const { toast } = useUI();
+    const [reason, setReason] = useState(REPORT_REASONS[0]);
+    const [description, setDescription] = useState('');
+    const [busy, setBusy] = useState(false);
 
-                <div className="bg-white rounded-xl shadow-sm border overflow-hidden p-6 mb-8">
-                    <div className="flex flex-col md:flex-row justify-between items-start mb-6">
-                        <div>
-                            <h1 className="text-3xl font-bold text-gray-900 mb-2">{property.title}</h1>
-                            <p className="flex items-center text-gray-600 gap-1"><MapPin className="w-4 h-4" /> {property.city}</p>
-                        </div>
-                        <div className="mt-4 md:mt-0 text-left md:text-right flex flex-col items-end">
-                            <div className="text-3xl font-bold text-green-700 mb-2">PKR {property.price.toLocaleString()}</div>
-                            <div className="flex flex-wrap gap-2 justify-end mb-4">
-                                <span className="bg-gray-100 px-3 py-1 rounded text-sm text-gray-700 font-medium h-fit">{property.purpose}</span>
-                                <Button
-                                    onClick={toggleFavorite}
-                                    disabled={savingFav}
-                                    variant="outline"
-                                    className={`h-fit py-1 px-3 flex items-center gap-2 ${isFavorite ? 'bg-red-50 text-red-600 border-red-200 hover:bg-red-100' : 'text-gray-600 hover:text-red-500 hover:border-red-500'}`}
-                                >
-                                    <Heart className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
-                                    {isFavorite ? 'Saved' : 'Save Property'}
-                                </Button>
-                            </div>
+    const submit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!profile) return;
+        setBusy(true);
+        const { error } = await supabase.from('property_reports').insert({
+            property_id: propertyId, reported_by: profile.id, reason, description, status: 'reviewing',
+        });
+        setBusy(false);
+        if (error) return toast(`Could not submit report: ${error.message}`, 'error');
+        toast('Report submitted. Our team will review it.');
+        onClose();
+    };
 
-                            {/* Share on WhatsApp & Facebook */}
-                            <div className="flex flex-wrap items-center gap-2 justify-end mb-4">
-                                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide mr-1 flex items-center gap-1">
-                                    <Share2 className="w-3.5 h-3.5" /> Share:
-                                </span>
-                                <a
-                                    href={`https://api.whatsapp.com/send?text=${encodeURIComponent(`Check out this property on Zameengar: ${property.title}\nPKR ${property.price.toLocaleString()} in ${property.city}\n${window.location.href}`)}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-white bg-[#25D366] hover:bg-[#20ba59] rounded-lg shadow-sm transition"
-                                >
-                                    <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
-                                </a>
-                                <a
-                                    href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(window.location.href)}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-white bg-[#1877F2] hover:bg-[#166fe5] rounded-lg shadow-sm transition"
-                                >
-                                    <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                                        <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/>
-                                    </svg>
-                                    Facebook
-                                </a>
-                                <button
-                                    onClick={() => {
-                                        if (navigator.clipboard) {
-                                            navigator.clipboard.writeText(window.location.href);
-                                            setCopied(true);
-                                            setTimeout(() => setCopied(false), 2000);
-                                        }
-                                    }}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg shadow-sm transition cursor-pointer"
-                                    title="Copy link to clipboard"
-                                >
-                                    {copied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5" />}
-                                    {copied ? 'Copied!' : 'Copy Link'}
-                                </button>
-                            </div>
-
-                            <div className="flex gap-4 items-center justify-end">
-                                <button onClick={() => setShowReport(true)} className="flex items-center gap-1 text-sm text-gray-500 hover:text-red-800 transition">
-                                    <Flag className="w-4 h-4" /> Report
-                                </button>
-
-                                {profile?.role === 'admin' && (
-                                    <>
-                                        <span className="text-gray-300">|</span>
-                                        <Link to={`/admin/properties/edit/${property.id}`} className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 transition">
-                                            <Edit className="w-4 h-4" /> Edit Layout
-                                        </Link>
-                                        <span className="text-gray-300">|</span>
-                                        <button onClick={handleAdminDelete} className="flex items-center gap-1 text-sm text-red-600 hover:text-red-800 transition">
-                                            <Trash className="w-4 h-4" /> Delete
-                                        </button>
-                                    </>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2 md:gap-4 mb-8">
-                        <div
-                            className="md:col-span-2 h-64 md:h-96 bg-gray-200 rounded-lg overflow-hidden relative cursor-pointer hover:opacity-95 transition"
-                            onClick={() => setSelectedImageIndex(0)}
-                        >
-                            {primaryImage ? (
-                                <img src={primaryImage} alt={`${property.title} - Main Image`} className="w-full h-full object-cover" />
-                            ) : (
-                                <div className="w-full h-full flex items-center justify-center text-gray-400">No Image</div>
-                            )}
-                            {property.status !== 'approved' && (
-                                <div className="absolute top-4 left-4 bg-yellow-500/90 text-white font-bold px-4 py-2 rounded-full shadow-lg">
-                                    Status: {property.status.toUpperCase()}
-                                </div>
-                            )}
-                            {images.length > 0 && (
-                                <div className="absolute bottom-4 right-4 bg-black/60 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-medium backdrop-blur-sm">
-                                    <ImageIcon className="w-5 h-5" />
-                                    1 / {images.length}
-                                </div>
-                            )}
-                        </div>
-
-                        {secondaryImages.length > 0 ? (
-                            <div className="hidden md:flex flex-col gap-4">
-                                {secondaryImages.map((img, i) => (
-                                    <div
-                                        key={i}
-                                        onClick={() => setSelectedImageIndex(i + 1)}
-                                        className="flex-1 bg-gray-200 rounded-lg overflow-hidden relative cursor-pointer hover:opacity-95 transition group"
-                                    >
-                                        <img src={img.image_url} alt={`${property.title} - Image ${i + 2}`} className="w-full h-full object-cover" />
-                                        {(i === 1 && images.length > 3) && (
-                                            <div className="absolute inset-0 bg-black/50 hover:bg-black/40 transition flex items-center justify-center text-white font-bold text-lg">
-                                                +{images.length - 3} Photos
-                                            </div>
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
-                        ) : (
-                            <div className="hidden md:flex flex-col gap-4">
-                                <div className="flex-1 bg-gray-200 rounded-lg flex items-center justify-center text-gray-400">No Image</div>
-                                <div className="flex-1 bg-gray-200 rounded-lg flex items-center justify-center text-gray-400">No Image</div>
-                            </div>
-                        )}
-
-                        {/* Mobile Grid for Secondary Images */}
-                        <div className="flex md:hidden gap-2 overflow-x-auto pb-2 snap-x">
-                            {images.slice(1).map((img, i) => (
-                                <div
-                                    key={i}
-                                    onClick={() => setSelectedImageIndex(i + 1)}
-                                    className="w-32 min-w-32 h-24 bg-gray-200 rounded-lg overflow-hidden shrink-0 snap-start cursor-pointer"
-                                >
-                                    <img src={img.image_url} alt={`Gallery ${i}`} className="w-full h-full object-cover" />
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                        <div className="lg:col-span-2 space-y-8">
-                            <section>
-                                <h2 className="text-2xl font-bold mb-4">Property Details</h2>
-                                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 bg-gray-50 p-4 rounded-lg border">
-                                    <div>
-                                        <div className="text-sm text-gray-500 mb-1">Type</div>
-                                        <div className="font-semibold text-gray-900 flex items-center gap-1"><HomeIcon className="w-4 h-4" /> {property.property_type}</div>
-                                    </div>
-                                    <div>
-                                        <div className="text-sm text-gray-500 mb-1">Area</div>
-                                        <div className="font-semibold text-gray-900">{property.area_value} {property.area_unit}</div>
-                                    </div>
-                                    <div>
-                                        <div className="text-sm text-gray-500 mb-1">Baths</div>
-                                        <div className="font-semibold text-gray-900">{property.bathrooms || '-'}</div>
-                                    </div>
-                                    <div>
-                                        <div className="text-sm text-gray-500 mb-1">Beds</div>
-                                        <div className="font-semibold text-gray-900">{property.bedrooms || '-'}</div>
-                                    </div>
-                                    <div>
-                                        <div className="text-sm text-gray-500 mb-1">Floors</div>
-                                        <div className="font-semibold text-gray-900">{property.floors || '-'}</div>
-                                    </div>
-                                    <div>
-                                        <div className="text-sm text-gray-500 mb-1">Year Built</div>
-                                        <div className="font-semibold text-gray-900">{property.year_built || '-'}</div>
-                                    </div>
-                                    <div>
-                                        <div className="text-sm text-gray-500 mb-1">Parking</div>
-                                        <div className="font-semibold text-gray-900">{property.parking_spaces || '-'}</div>
-                                    </div>
-                                    <div>
-                                        <div className="text-sm text-gray-500 mb-1">Furnished</div>
-                                        <div className="font-semibold text-gray-900">{property.furnished ? 'Yes' : 'No'}</div>
-                                    </div>
-                                </div>
-                            </section>
-
-                            {(property.address || property.society || property.block) && (
-                                <section>
-                                    <h2 className="text-2xl font-bold mb-4">Location Details</h2>
-                                    <div className="bg-white border rounded-lg p-4">
-                                        <ul className="space-y-3">
-                                            {property.society && (
-                                                <li className="flex border-b pb-2">
-                                                    <span className="w-1/3 text-gray-500 font-medium">Society</span>
-                                                    <span className="w-2/3 text-gray-900 font-semibold">{property.society}</span>
-                                                </li>
-                                            )}
-                                            {property.block && (
-                                                <li className="flex border-b pb-2">
-                                                    <span className="w-1/3 text-gray-500 font-medium">Block / Sector</span>
-                                                    <span className="w-2/3 text-gray-900 font-semibold">{property.block}</span>
-                                                </li>
-                                            )}
-                                            {property.address && (
-                                                <li className="flex">
-                                                    <span className="w-1/3 text-gray-500 font-medium">Full Address</span>
-                                                    <span className="w-2/3 text-gray-900 font-semibold">{property.address}</span>
-                                                </li>
-                                            )}
-                                        </ul>
-                                    </div>
-                                </section>
-                            )}
-
-                            <section>
-                                <h2 className="text-2xl font-bold mb-4">Description</h2>
-                                <p className="text-gray-700 leading-relaxed whitespace-pre-line">
-                                    {property.description || "No description provided by the owner."}
-                                </p>
-                            </section>
-
-                            <section>
-                                <h2 className="text-2xl font-bold mb-4">Features</h2>
-                                {property.property_features?.length > 0 ? (
-                                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                                        {property.property_features.map((f: any, idx: number) => (
-                                            <div key={idx} className="flex items-center gap-2 text-gray-700 font-medium">
-                                                <CheckCircle2 className="w-5 h-5 text-green-600" />
-                                                {f.feature_name}
-                                            </div>
-                                        ))}
-                                    </div>
-                                ) : (
-                                    <div className="text-gray-500 italic">No features listed for this property.</div>
-                                )}
-                            </section>
-                        </div>
-
-                        <aside className="space-y-6">
-                            <div className="bg-white border rounded-lg p-6 shadow-sm sticky top-4">
-                                <h3 className="text-lg font-bold mb-4 border-b pb-2">Contact the Owner</h3>
-                                {owner && (
-                                    <>
-                                        <Link to={`/users/${owner.id}`} className="block hover:bg-gray-50 rounded-lg transition p-2 -mx-2">
-                                            <div className="flex gap-4 items-center mb-4">
-                                                <div className="w-12 h-12 bg-green-100 text-green-700 flex items-center justify-center font-bold text-xl rounded-full overflow-hidden">
-                                                    {owner.avatar_url ? <img src={owner.avatar_url} alt="Avatar" className="w-full h-full object-cover" /> : owner.full_name?.[0]?.toUpperCase() || 'U'}
-                                                </div>
-                                                <div>
-                                                    <div className="font-bold text-gray-900 group-hover:text-green-700 transition">{owner.full_name || 'User'}</div>
-                                                    <div className="text-sm text-gray-500">Member since {new Date(owner.created_at).getFullYear()}</div>
-                                                </div>
-                                            </div>
-                                        </Link>
-                                        {owner.phone && (
-                                            <div className="flex gap-2 mb-4">
-                                                <a href={"tel:" + owner.phone} className="flex-1 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-lg transition text-sm">
-                                                    <Phone className="w-4 h-4" /> Call
-                                                </a>
-                                                <a
-                                                    href={"https://wa.me/" + owner.phone.replace(/[^0-9]/g, '') + "?text=" + encodeURIComponent(`Hi, I am interested in your property on Zameengar:\n*${property.title}*\nPrice: PKR ${property.price.toLocaleString()}\nLink: ${window.location.href}`)}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    className="flex-1 flex items-center justify-center gap-2 bg-green-600 hover:bg-green-700 text-white font-medium py-2.5 px-4 rounded-lg transition text-sm"
-                                                >
-                                                    <MessageCircle className="w-4 h-4" /> WhatsApp
-                                                </a>
-                                            </div>
-                                        )}
-                                    </>
-                                )}
-                                {profile?.id !== property.owner_id ? (
-                                    <form className="space-y-4" onSubmit={handleInquirySubmit}>
-                                        <input value={formName} onChange={e => setFormName(e.target.value)} type="text" placeholder="Your Name" className="w-full border outline-none focus:ring-2 focus:ring-green-500 rounded p-2 text-sm" required />
-                                        <input value={formPhone} onChange={e => setFormPhone(e.target.value)} type="text" placeholder="Your Phone Number" className="w-full outline-none focus:ring-2 focus:ring-green-500 border rounded p-2 text-sm" required />
-                                        <textarea value={formMessage} onChange={e => setFormMessage(e.target.value)} placeholder="I am interested in this property..." rows={4} className="w-full outline-none focus:ring-2 focus:ring-green-500 border rounded p-2 text-sm" required></textarea>
-                                        <Button type="submit" disabled={sending} className="w-full bg-green-700 hover:bg-green-800">
-                                            {sending ? 'Sending...' : 'Send Message'}
-                                        </Button>
-                                    </form>
-                                ) : (
-                                    <div className="bg-green-50 p-4 rounded text-green-800 text-sm text-center border border-green-200">
-                                        <p className="font-bold mb-1">This is your property</p>
-                                        <p>Buyers will see a contact form here to send you inquiries directly to your dashboard.</p>
-                                    </div>
-                                )}
-                            </div>
-                        </aside>
-                    </div>
+    return (
+        <Modal title="Report this property" onClose={onClose}>
+            <form onSubmit={submit} className="space-y-4">
+                <label className="block"><span className="label">Reason</span>
+                    <select className="input" value={reason} onChange={e => setReason(e.target.value)}>
+                        {REPORT_REASONS.map(r => <option key={r}>{r}</option>)}
+                    </select>
+                </label>
+                <label className="block"><span className="label">Details (optional)</span>
+                    <textarea className="input" rows={3} value={description} onChange={e => setDescription(e.target.value)} />
+                </label>
+                <div className="flex justify-end gap-2">
+                    <button type="button" className="btn-outline" onClick={onClose}>Cancel</button>
+                    <button type="submit" disabled={busy} className="btn-danger">{busy ? 'Submitting…' : 'Submit report'}</button>
                 </div>
+            </form>
+        </Modal>
+    );
+}
 
-                {/* Report Modal */}
-                {showReport && (
-                    <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-                        <div className="bg-white rounded-lg p-6 w-full max-w-md">
-                            <h3 className="text-xl font-bold mb-4 text-gray-900">Report Property</h3>
-                            <form onSubmit={handleReportSubmit} className="space-y-4">
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Reason</label>
-                                    <select value={reportReason} onChange={e => setReportReason(e.target.value)} className="w-full border rounded p-2 text-sm outline-none focus:ring-green-500 bg-white">
-                                        <option>Spam</option>
-                                        <option>Fake / Scam</option>
-                                        <option>Inappropriate Content</option>
-                                        <option>Property already sold</option>
-                                        <option>Other</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Description (Optional)</label>
-                                    <textarea value={reportDesc} onChange={e => setReportDesc(e.target.value)} rows={3} className="w-full border rounded p-2 text-sm outline-none focus:ring-green-500" placeholder="Provide more details..."></textarea>
-                                </div>
-                                <div className="flex gap-3 justify-end pt-2">
-                                    <Button type="button" variant="outline" onClick={() => setShowReport(false)}>Cancel</Button>
-                                    <Button type="submit" disabled={reporting} className="bg-red-600 hover:bg-red-700 text-white">
-                                        {reporting ? 'Submitting...' : 'Submit Report'}
-                                    </Button>
-                                </div>
-                            </form>
+export default function PropertyDetails() {
+    const { id } = useParams();
+    const navigate = useNavigate();
+    const { hash, pathname } = useLocation();
+    const { profile } = useAuth();
+    const { toast, confirm, prompt } = useUI();
+    const { isFavorite, toggleFavorite } = useFavorites();
+    const compare = useCompare();
+    const customFields = useCustomFields();
+
+    const [property, setProperty] = useState<Property | null>(null);
+    const [owner, setOwner] = useState<PublicProfileData | null>(null);
+    const [similar, setSimilar] = useState<Property[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [reporting, setReporting] = useState(false);
+
+    const load = useCallback(async () => {
+        const { data } = await supabase.from('properties')
+            .select('*, property_images(image_url, is_primary, sort_order), property_features(feature_name)')
+            .eq('id', id).maybeSingle();
+        setProperty(data as Property | null);
+        if (data) {
+            const [ownerRes, similarRes] = await Promise.all([
+                supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS).eq('id', data.owner_id).maybeSingle(),
+                supabase.from('properties').select(CARD_SELECT).eq('status', 'approved')
+                    .eq('city', data.city).eq('purpose', data.purpose).neq('id', data.id)
+                    .order('is_featured', { ascending: false }).limit(4),
+            ]);
+            setOwner(ownerRes.data as PublicProfileData | null);
+            setSimilar((similarRes.data ?? []) as Property[]);
+        }
+        setLoading(false);
+    }, [id]);
+
+    useEffect(() => {
+        setLoading(true);
+        load();
+    }, [load]);
+
+    const approvedId = property?.status === 'approved' ? property.id : null;
+    useEffect(() => {
+        if (!approvedId) return;
+        writeList<string>(RECENT_KEY, list => [approvedId, ...list.filter(i => i !== approvedId)].slice(0, 12));
+        // Count one view per visit; ignored until the database migration adds the function
+        const seen = `zg:viewed:${approvedId}`;
+        if (!sessionStorage.getItem(seen)) {
+            sessionStorage.setItem(seen, '1');
+            trackEvent(approvedId, 'view');
+        }
+    }, [approvedId]);
+
+    useEffect(() => {
+        if (!loading && hash) document.getElementById(hash.slice(1))?.scrollIntoView();
+    }, [loading, hash]);
+
+    if (loading || (property && property.id !== id)) return <Spinner label="Loading property…" />;
+    if (!property) {
+        return (
+            <div className="container-x py-16">
+                <EmptyState title="Property not found" text="It may have been sold, removed or is still awaiting approval."
+                    action={<Link to="/properties" className="btn-primary">Browse properties</Link>} />
+            </div>
+        );
+    }
+
+    const images = sortedImages(property.property_images).map(i => i.image_url);
+    const url = `${window.location.origin}${pathname}`;
+    const shareText = `Check out this property on Zameengar: ${property.title} — ${formatPrice(property.price)} in ${property.city}`;
+    const saved = isFavorite(property.id);
+    const isAdmin = can(profile, 'listings');
+
+    const details: [string, React.ReactNode][] = ([
+        ['Ad ID', property.ad_id ? `#${property.ad_id}` : null],
+        ['Type', property.property_type],
+        ['Purpose', `For ${property.purpose}`],
+        ['Price', formatFullPrice(property.price)],
+        ['Area', `${property.area_value} ${property.area_unit}`],
+        ['Bedrooms', property.bedrooms || null],
+        ['Bathrooms', property.bathrooms || null],
+        ['Floors', property.floors],
+        ['Parking spaces', property.parking_spaces],
+        ['Year built', property.year_built],
+        ['Furnished', property.furnished == null ? null : property.furnished ? 'Yes' : 'No'],
+        ['Society', property.society],
+        ['Block / Sector', property.block],
+        ['Area / Locality', property.area],
+        ['Address', property.address],
+        ['City', property.city],
+        ['Added', formatDate(property.created_at)],
+        ...customFields.map(c => [c.name, property.custom_values?.[c.id]]),
+    ] as [string, React.ReactNode][]).filter(([, v]) => v !== null && v !== undefined && v !== '');
+
+    const share = async () => {
+        if (navigator.share) {
+            try { await navigator.share({ title: property.title, text: shareText, url }); } catch { /* cancelled */ }
+        } else copy();
+    };
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(url);
+            toast('Link copied.');
+        } catch {
+            toast('Could not copy the link.', 'error');
+        }
+    };
+
+    const setStatus = async (status: string, rejection_reason: string | null = null) => {
+        const { error } = await supabase.from('properties').update({ status, rejection_reason }).eq('id', property.id);
+        if (error) return toast(error.message, 'error');
+        toast(`Property ${status}.`);
+        load();
+    };
+    const claim = async () => {
+        if (!profile) return navigate(`/login?redirect=${encodeURIComponent(pathname)}`);
+        const message = await prompt({ title: 'Claim this listing', message: 'Is this your property but posted by someone else? Tell us how we can verify that.', input: { label: 'Your proof / message' }, confirmLabel: 'Send claim' });
+        if (message === null) return;
+        if (message.trim().length < 10) return toast('Please write at least 10 characters.', 'error');
+        const { error } = await supabase.from('listing_claims').insert({ property_id: property.id, user_id: profile.id, message: message.trim() });
+        toast(!error ? 'Claim sent. Our team will contact you.' : error.code === '23505' ? 'You have already claimed this listing.' : 'Could not send the claim right now.', error ? 'error' : 'success');
+    };
+    const reject = async () => {
+        const reason = await prompt({ title: 'Reject listing', input: { label: 'Reason shown to the owner' }, confirmLabel: 'Reject', danger: true });
+        if (reason !== null) setStatus('rejected', reason.trim() || 'Does not meet listing requirements');
+    };
+    const remove = async () => {
+        if (!(await confirm({ title: 'Delete property?', message: 'This permanently removes the listing and its photos.', confirmLabel: 'Delete', danger: true }))) return;
+        try {
+            await deleteProperty(property.id);
+            toast('Property deleted.');
+            navigate('/admin/properties');
+        } catch (e) {
+            toast((e as Error).message, 'error');
+        }
+    };
+
+    return (
+        <div className="container-x py-6 pb-24 lg:pb-6">
+            <SEO
+                title={property.title}
+                description={property.description?.slice(0, 150) || `${property.property_type} for ${property.purpose} in ${property.city}.`}
+                url={`https://zameengar.com/properties/${property.id}`}
+                image={images[0]}
+            />
+
+            <nav className="no-print mb-4 text-xs font-semibold text-slate-400" aria-label="Breadcrumb">
+                <Link to="/" className="hover:text-brand-700">Home</Link> / <Link to={`/properties?city=${encodeURIComponent(property.city)}`} className="hover:text-brand-700">{property.city}</Link> / <Link to={`/properties?city=${encodeURIComponent(property.city)}&type=${property.property_type}`} className="hover:text-brand-700">{property.property_type}</Link>
+            </nav>
+
+            {property.status !== 'approved' && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent-300 bg-accent-50 p-4 text-sm">
+                    <div>
+                        <b className="uppercase">Status: {property.status}</b>
+                        <span className="ml-2 text-slate-600">{property.rejection_reason || 'This listing is not publicly visible.'}</span>
+                    </div>
+                    {isAdmin && (
+                        <div className="flex gap-2">
+                            <button onClick={() => setStatus('approved')} className="btn-primary btn-sm"><CheckSquare className="h-4 w-4" /> Approve</button>
+                            {property.status !== 'rejected' && <button onClick={reject} className="btn-danger btn-sm"><XSquare className="h-4 w-4" /> Reject</button>}
                         </div>
-                    </div>
-                )}
-            </main>
-            {/* Lightbox Modal */}
-            {selectedImageIndex !== null && (
-                <div className="fixed inset-0 z-[100] bg-black/95 flex items-center justify-center">
-                    <button
-                        className="absolute top-6 right-6 text-gray-300 hover:text-white bg-black/30 hover:bg-white/20 rounded-full p-2 transition z-50"
-                        onClick={() => setSelectedImageIndex(null)}
-                    >
-                        <X className="w-8 h-8" />
-                    </button>
-
-                    {images.length > 1 && (
-                        <button
-                            className="absolute left-4 md:left-8 top-1/2 -translate-y-1/2 text-white bg-black/50 hover:bg-white/30 rounded-full p-3 transition z-50"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedImageIndex(prev => prev === null || prev === 0 ? images.length - 1 : prev - 1);
-                            }}
-                        >
-                            <ChevronLeft className="w-8 h-8" />
-                        </button>
                     )}
-
-                    <div className="w-full max-w-6xl max-h-[85vh] px-4 md:px-24 flex items-center justify-center" onClick={() => setSelectedImageIndex(null)}>
-                        <img
-                            src={images[selectedImageIndex].image_url}
-                            alt="Property Gallery Image"
-                            className="max-w-full max-h-[85vh] object-contain select-none"
-                            onClick={(e) => e.stopPropagation()}
-                        />
-                    </div>
-
-                    {images.length > 1 && (
-                        <button
-                            className="absolute right-4 md:right-8 top-1/2 -translate-y-1/2 text-white bg-black/50 hover:bg-white/30 rounded-full p-3 transition z-50"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedImageIndex(prev => prev === null || prev === images.length - 1 ? 0 : prev + 1);
-                            }}
-                        >
-                            <ChevronRight className="w-8 h-8" />
-                        </button>
-                    )}
-
-                    <div className="absolute bottom-6 left-1/2 -translate-x-1/2 text-white font-medium bg-black/50 px-4 py-2 rounded-full">
-                        {selectedImageIndex + 1} / {images.length}
-                    </div>
                 </div>
             )}
+
+            <Gallery images={images} title={property.title} />
+
+            <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+                <div className="space-y-6">
+                    <div className="card p-5 sm:p-6">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="badge bg-ink text-white">For {property.purpose}</span>
+                            {property.is_featured && <span className="badge bg-accent-400 text-ink">Featured</span>}
+                            {property.is_verified && <span className="badge bg-brand-100 text-brand-800"><BadgeCheck className="h-3.5 w-3.5" /> Verified</span>}
+                            {!!property.views_count && <span className="ml-auto flex items-center gap-1 text-xs text-slate-400"><Eye className="h-4 w-4" /> {property.views_count} views</span>}
+                        </div>
+                        <div className="mt-3 text-3xl font-extrabold text-brand-800">
+                            {formatPrice(property.price)}<span className="text-base text-slate-400">{priceSuffix(property)}</span>
+                        </div>
+                        <h1 className="mt-2 text-xl font-bold sm:text-2xl">{property.title}</h1>
+                        <p className="mt-1 flex items-center gap-1.5 text-sm text-slate-500"><MapPin className="h-4 w-4" /> {locationLine(property)}</p>
+
+                        <div className="mt-4 flex flex-wrap gap-3">
+                            {[
+                                property.bedrooms ? { icon: BedDouble, text: `${property.bedrooms} Beds` } : null,
+                                property.bathrooms ? { icon: Bath, text: `${property.bathrooms} Baths` } : null,
+                                { icon: Ruler, text: `${property.area_value} ${property.area_unit}` },
+                                { icon: HomeIcon, text: property.property_type },
+                            ].map(item => item && (
+                                <span key={item.text} className="flex items-center gap-2 rounded-xl bg-slate-50 px-4 py-2.5 text-sm font-bold">
+                                    <item.icon className="h-5 w-5 text-brand-600" /> {item.text}
+                                </span>
+                            ))}
+                        </div>
+
+                        <div className="no-print mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
+                            <button onClick={() => toggleFavorite(property.id)} aria-pressed={saved} className={`btn-outline btn-sm ${saved ? '!border-red-200 !bg-red-50 !text-red-600' : ''}`}>
+                                <Heart className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} /> {saved ? 'Saved' : 'Save'}
+                            </button>
+                            <button onClick={() => compare.toggle(property.id)} aria-pressed={compare.ids.includes(property.id)} className="btn-outline btn-sm">
+                                <GitCompareArrows className="h-4 w-4" /> {compare.ids.includes(property.id) ? 'Added to compare' : 'Compare'}
+                            </button>
+                            <a className="btn-outline btn-sm" target="_blank" rel="noopener noreferrer" href={`https://api.whatsapp.com/send?text=${encodeURIComponent(`${shareText}\n${url}`)}`}>
+                                <MessageCircle className="h-4 w-4 text-[#25D366]" /> WhatsApp
+                            </a>
+                            <a className="btn-outline btn-sm" target="_blank" rel="noopener noreferrer" href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}`}>
+                                <Share2 className="h-4 w-4 text-[#1877F2]" /> Facebook
+                            </a>
+                            <button onClick={share} className="btn-outline btn-sm"><Share2 className="h-4 w-4" /> Share</button>
+                            <button onClick={copy} className="btn-outline btn-sm"><Copy className="h-4 w-4" /> Copy link</button>
+                            <button onClick={() => window.print()} className="btn-outline btn-sm"><Printer className="h-4 w-4" /> Print</button>
+                            <button onClick={() => {
+                                if (profile) setReporting(true);
+                                else {
+                                    toast('Please log in to report a listing.', 'info');
+                                    navigate(`/login?redirect=${encodeURIComponent(pathname)}`);
+                                }
+                            }} className="btn-ghost btn-sm"><Flag className="h-4 w-4" /> Report</button>
+                            {!isAdmin && profile?.id !== property.owner_id && property.status === 'approved' && (
+                                <button onClick={claim} className="btn-ghost btn-sm">Claim listing</button>
+                            )}
+                            {isAdmin && (
+                                <>
+                                    <Link to={`/admin/properties/edit/${property.id}`} className="btn-ghost btn-sm text-blue-600"><Pencil className="h-4 w-4" /> Edit</Link>
+                                    <button onClick={remove} className="btn-ghost btn-sm text-red-600"><Trash2 className="h-4 w-4" /> Delete</button>
+                                </>
+                            )}
+                        </div>
+                    </div>
+
+                    <nav className="no-print sticky top-16 z-20 lg:top-[113px] flex gap-1 overflow-x-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-card">
+                        {SECTIONS.filter(([key]) => key !== 'finance' || property.purpose === 'Sale').map(([key, label]) => (
+                            <button key={key} onClick={() => document.getElementById(key)?.scrollIntoView()}
+                                className="shrink-0 rounded-xl px-4 py-2 text-sm font-bold text-slate-500 hover:bg-brand-50 hover:text-brand-800">{label}</button>
+                        ))}
+                    </nav>
+
+                    <section id="overview" className="card scroll-mt-36 lg:scroll-mt-48 p-5 sm:p-6">
+                        <h2 className="mb-4 text-xl font-extrabold">Overview</h2>
+                        <dl className="grid gap-x-8 sm:grid-cols-2">
+                            {details.map(([label, value]) => (
+                                <div key={label} className="flex justify-between gap-4 border-b border-slate-100 py-2.5 text-sm">
+                                    <dt className="text-slate-500">{label}</dt>
+                                    <dd className="text-right font-bold text-ink">{value}</dd>
+                                </div>
+                            ))}
+                        </dl>
+                    </section>
+
+                    <section id="description" className="card scroll-mt-36 lg:scroll-mt-48 p-5 sm:p-6">
+                        <h2 className="mb-3 text-xl font-extrabold">Description</h2>
+                        <p className="whitespace-pre-line break-words leading-relaxed">{property.description || 'No description provided by the advertiser.'}</p>
+                    </section>
+
+                    <section id="amenities" className="card scroll-mt-36 lg:scroll-mt-48 p-5 sm:p-6">
+                        <h2 className="mb-4 text-xl font-extrabold">Amenities</h2>
+                        {property.property_features?.length ? (
+                            <ul className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+                                {property.property_features.map(f => (
+                                    <li key={f.feature_name} className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-sm font-semibold">
+                                        <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-600" /> {f.feature_name}
+                                    </li>
+                                ))}
+                            </ul>
+                        ) : <p className="text-sm text-slate-500">No amenities listed.</p>}
+                    </section>
+
+                    {property.purpose === 'Sale' && (
+                        <section id="finance" className="no-print card scroll-mt-36 lg:scroll-mt-48 p-5 sm:p-6">
+                            <h2 className="mb-4 text-xl font-extrabold">Home Finance Calculator</h2>
+                            <LoanCalculator key={property.id} price={property.price} />
+                        </section>
+                    )}
+
+                    <section id="trends" className="card scroll-mt-36 lg:scroll-mt-48 p-5 sm:p-6">
+                        <h2 className="mb-4 text-xl font-extrabold">Price Index</h2>
+                        <PriceTrend property={property} />
+                    </section>
+                </div>
+
+                <aside id="contact" className="no-print scroll-mt-24">
+                    <div className="card space-y-4 p-5 lg:sticky lg:top-32">
+                        {owner && (
+                            <>
+                                <Link to={`/users/${owner.id}`} className="flex items-center gap-3 rounded-xl p-1 hover:bg-slate-50">
+                                    <Avatar name={owner.full_name} url={owner.avatar_url} />
+                                    <div>
+                                        <div className="font-extrabold text-ink">{owner.full_name || 'Advertiser'}</div>
+                                        <div className="text-xs text-slate-500">
+                                            <span className="capitalize">{property.listed_by_type || 'owner'}</span> · Member since {new Date(owner.created_at).getFullYear()}
+                                        </div>
+                                    </div>
+                                </Link>
+                                <AgencyBadge profileId={owner.id} />
+                                <RatingSummary profileId={owner.id} />
+                                {owner.phone && <div className="flex gap-2"><ContactButtons phone={owner.phone} property={property} size="md" /></div>}
+                            </>
+                        )}
+                        <InquiryForm property={property} />
+                        <p className="text-xs text-slate-400">Never send money before visiting the property and verifying ownership documents.</p>
+                    </div>
+                </aside>
+            </div>
+
+
+            {similar.length > 0 && (
+                <section className="no-print mt-12">
+                    <h2 className="section-title mb-5">Similar properties in {property.city}</h2>
+                    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                        {similar.map(p => <PropertyCard key={p.id} property={p} />)}
+                    </div>
+                </section>
+            )}
+
+            {owner?.phone && profile?.id !== property.owner_id && (
+                <div className="no-print fixed inset-x-0 bottom-0 z-40 flex gap-2 border-t border-slate-200 bg-white/95 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+                    <ContactButtons phone={owner.phone} property={property} size="md" />
+                    <button onClick={() => document.getElementById('contact')?.scrollIntoView()} className="btn-outline flex-1">Message</button>
+                </div>
+            )}
+
+            {reporting && <ReportModal propertyId={property.id} onClose={() => setReporting(false)} />}
         </div>
     );
 }

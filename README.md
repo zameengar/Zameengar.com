@@ -1,32 +1,23 @@
-# React + TypeScript + Vite
+# Zameengar
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Pakistani real estate marketplace (Vite + React + TypeScript + Tailwind + Supabase, deployed on Netlify).
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev      # http://localhost:5173
+npm run build
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Needs `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env`.
+
+## Database setup (required)
+
+New database: paste `supabase/run_this_once.sql` into the Supabase **SQL Editor** and press Run (all three migrations below). If 0009 and 0010 are already applied, run only `supabase/run_update_2.sql`. Both are safe to run more than once.
+
+1. `supabase/migrations/0009_security_and_features.sql` (security fixes, view counter, contact messages, projects)
+2. `supabase/migrations/0010_marketplace_features.sql` (reviews, message threads, analytics, recycle bin, claims, newsletter, custom pages and fields)
+3. `supabase/migrations/0011_staff_and_locations.sql` (staff roles, photo and approval controls, verified agencies, user deletion, activity log, cities and localities)
+
+`/rss.xml` and the social link previews are Netlify Edge Functions, so they only work on Netlify (or `netlify dev`).

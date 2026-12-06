@@ -1,219 +1,165 @@
 import { useEffect, useState } from 'react';
-import { Header } from '../components/layout/Header';
-import { Footer } from '../components/layout/Footer';
-import { Search } from 'lucide-react';
-import { Button } from '../components/ui/button';
-import { Link, useNavigate } from 'react-router-dom';
-import { supabase } from '../lib/supabase';
-
+import { Link } from 'react-router-dom';
+import { ArrowRight, Building, MapPinned, TrendingUp, Calculator, Ruler, HardHat, Users, GitCompareArrows, ShieldCheck, Wallet, Headset } from 'lucide-react';
 import SEO from '../components/SEO';
+import { SearchPanel } from '../components/SearchPanel';
+import { BrowseProperties } from '../components/BrowseProperties';
+import { PropertyCard } from '../components/PropertyCard';
+import { CardSkeletons, EmptyState } from '../components/ui/bits';
+import { supabase } from '../lib/supabase';
+import { CARD_SELECT, countBy, useCities, useMarket, usePropertiesByIds } from '../lib/hooks';
+import { RECENT_KEY, useLocalList } from '../lib/localStore';
+import type { Property } from '../lib/types';
+import { useSettings } from '../lib/features';
+
+const HERO = 'https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&q=65';
+
+const TOOLS = [
+    { to: '/projects', icon: Building, title: 'New Projects', text: 'Latest housing and commercial projects' },
+    { to: '/area-guides', icon: MapPinned, title: 'Area Guides', text: 'Know a city and its societies' },
+    { to: '/price-index', icon: TrendingUp, title: 'Price Index', text: 'Average prices from live listings' },
+    { to: '/tools?tool=loan', icon: Calculator, title: 'Home Loan', text: 'Estimate your monthly installment' },
+    { to: '/tools?tool=area', icon: Ruler, title: 'Area Converter', text: 'Marla, Kanal, Sq. Ft. and more' },
+    { to: '/tools?tool=construction', icon: HardHat, title: 'Construction Cost', text: 'Budget your build' },
+    { to: '/agents', icon: Users, title: 'Agents', text: 'Find dealers and agencies' },
+    { to: '/compare', icon: GitCompareArrows, title: 'Compare', text: 'Properties side by side' },
+];
+
+function Section({ title, text, link, children }: { title: string; text?: string; link?: { to: string; label: string }; children: React.ReactNode }) {
+    return (
+        <section className="container-x py-10 sm:py-14">
+            <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                    <h2 className="section-title">{title}</h2>
+                    {text && <p className="mt-1 text-slate-500">{text}</p>}
+                </div>
+                {link && <Link to={link.to} className="flex items-center gap-1 text-sm font-bold text-brand-700 hover:underline">{link.label} <ArrowRight className="h-4 w-4" /></Link>}
+            </div>
+            {children}
+        </section>
+    );
+}
 
 export default function Home() {
-    const navigate = useNavigate();
-    const [searchQuery, setSearchQuery] = useState('');
-    const [searchType, setSearchType] = useState('');
-    const [purpose, setPurpose] = useState('Sale');
-    const [featuredProperties, setFeaturedProperties] = useState<any[]>([]);
-    const [stats, setStats] = useState({ properties: 0, cities: 0 });
-    const [cities, setCities] = useState<string[]>([]);
+    const [latest, setLatest] = useState<Property[] | null>(null);
+    const { rows } = useMarket();
+    const cities = useCities();
+    const settings = useSettings();
+    const [recentIds] = useLocalList<string>(RECENT_KEY);
+    const recent = usePropertiesByIds(recentIds.slice(0, 4));
 
     useEffect(() => {
-        fetchFeatured();
-        fetchStats();
-        fetchCities();
-    }, []);
-
-    const fetchCities = async () => {
-        const { data } = await supabase.from('locations').select('city').eq('is_active', true).order('city');
-        if (data) {
-            setCities(data.map((loc: any) => loc.city));
-        }
-    };
-
-    const fetchFeatured = async () => {
-        const { data } = await supabase
-            .from('properties')
-            .select('*, property_images(image_url, is_primary)')
-            .eq('status', 'approved')
+        supabase.from('properties').select(CARD_SELECT).eq('status', 'approved')
             .order('is_featured', { ascending: false })
             .order('created_at', { ascending: false })
-            .limit(6);
-        if (data) setFeaturedProperties(data);
-    };
+            .limit(8)
+            .then(({ data }) => setLatest((data ?? []) as Property[]));
+    }, []);
 
-    const fetchStats = async () => {
-        const [propRes] = await Promise.all([
-            supabase.from('properties').select('city', { count: 'exact' }).eq('status', 'approved'),
-        ]);
-        const cities = new Set(propRes.data?.map((p: any) => p.city)).size;
-        setStats({ properties: propRes.count || 0, cities });
-    };
-
-    const handleSearch = () => {
-        const params = new URLSearchParams();
-        if (searchQuery) params.set('city', searchQuery);
-        if (searchType) params.set('type', searchType);
-        if (purpose) params.set('purpose', purpose);
-        navigate(`/properties?${params.toString()}`);
-    };
+    const cityCounts = countBy(rows, r => r.city);
+    const topCities = [...cities].sort((a, b) => (cityCounts[b] ?? 0) - (cityCounts[a] ?? 0) || a.localeCompare(b)).slice(0, 8);
 
     return (
-        <div className="min-h-screen bg-gray-50 flex flex-col">
+        <>
             <SEO
                 title="Home"
                 description="Zameengar is Pakistan's trusted real estate marketplace to buy, rent, and sell properties. Discover houses, apartments, and commercial spaces."
                 url="https://zameengar.com/"
             />
-            <Header />
 
-            {/* Hero Section */}
-            <section className="relative h-[560px] bg-slate-900 flex items-center justify-center">
-                <div className="absolute inset-0 bg-cover bg-center opacity-40 bg-[url('https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&q=80')]"></div>
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-900/80 to-transparent"></div>
-
-                <div className="relative z-10 w-full max-w-4xl px-4 text-center">
-                    <h1 className="text-5xl md:text-6xl font-bold text-white mb-4 drop-shadow-md">
-                        Find Your Perfect Property
+            <section className="relative bg-brand-950 px-4 py-16 text-center sm:py-24">
+                <img alt="" fetchPriority="high" decoding="async" sizes="100vw"
+                    src={`${HERO}&w=1200`}
+                    srcSet={[480, 800, 1200, 1920].map(w => `${HERO}&w=${w} ${w}w`).join(', ')}
+                    className="absolute inset-0 h-full w-full object-cover opacity-35" />
+                <div className="absolute inset-0 bg-gradient-to-b from-brand-950/70 via-brand-950/30 to-brand-950/80" />
+                <div className="relative">
+                    <h1 className="mx-auto max-w-3xl animate-fade-up text-3xl font-extrabold leading-tight text-white sm:text-5xl">
+                        {settings.hero_title || <>Search properties for sale and rent in <span className="text-brand-400">Pakistan</span></>}
                     </h1>
-                    <p className="text-xl text-gray-200 mb-8 max-w-2xl mx-auto">
-                        Pakistan's trusted real estate marketplace to buy, rent, and sell properties.
+                    <p className="mx-auto mt-3 mb-8 max-w-xl text-brand-100/80">
+                        {settings.hero_subtitle || 'Houses, plots, apartments and commercial spaces, listed by owners, dealers and agencies.'}
                     </p>
-
-                    {/* Search Box */}
-                    <div className="bg-white p-4 rounded-xl shadow-2xl">
-                        <div className="flex flex-col md:flex-row gap-3">
-                            <input
-                                type="text"
-                                value={searchQuery}
-                                onChange={e => setSearchQuery(e.target.value)}
-                                onKeyDown={e => e.key === 'Enter' && handleSearch()}
-                                placeholder="Search by city (e.g. Lahore)"
-                                className="w-full md:w-1/3 p-3 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none"
-                            />
-                            <select
-                                value={purpose}
-                                onChange={e => setPurpose(e.target.value)}
-                                className="w-full md:w-1/4 p-3 border rounded-lg bg-white focus:ring-2 focus:ring-green-500 outline-none"
-                            >
-                                <option value="Sale">Buy</option>
-                                <option value="Rent">Rent</option>
-                            </select>
-                            <select
-                                value={searchType}
-                                onChange={e => setSearchType(e.target.value)}
-                                className="p-3 border rounded-lg bg-transparent flex-1 focus:ring-2 focus:ring-green-500 outline-none"
-                            >
-                                <option value="">All Types</option>
-                                <option>House</option>
-                                <option>Apartment</option>
-                                <option>Plot</option>
-                                <option>Commercial</option>
-                                <option>Farmhouse</option>
-                            </select>
-                            <Button onClick={handleSearch} className="bg-green-700 hover:bg-green-800 p-6 px-8 rounded-lg text-lg w-full md:w-auto flex gap-2">
-                                <Search className="w-5 h-5" />
-                                Search
-                            </Button>
-                        </div>
-                    </div>
+                    <SearchPanel />
                 </div>
             </section>
 
-            {/* Stats Banner */}
-            <section className="bg-green-700 text-white py-6">
-                <div className="max-w-7xl mx-auto px-4 flex flex-wrap justify-center gap-12 text-center">
-                    <div>
-                        <div className="text-3xl font-bold">{stats.properties}+</div>
-                        <div className="text-green-200 text-sm mt-1">Active Listings</div>
-                    </div>
-                    <div>
-                        <div className="text-3xl font-bold">{stats.cities}+</div>
-                        <div className="text-green-200 text-sm mt-1">Cities Covered</div>
-                    </div>
-                    <div>
-                        <div className="text-3xl font-bold">100%</div>
-                        <div className="text-green-200 text-sm mt-1">Verified Properties</div>
-                    </div>
-                </div>
-            </section>
+            <Section title="Browse Properties" text="Jump straight to what you are looking for.">
+                <BrowseProperties rows={rows} />
+            </Section>
 
-            {/* Popular Cities */}
-            <section className="py-16 px-4 max-w-7xl mx-auto w-full">
-                <h2 className="text-3xl font-bold text-gray-900 mb-2">Browse by City</h2>
-                <p className="text-gray-600 mb-8">Discover properties in Pakistan's top cities.</p>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
-                    {cities.map((city) => (
-                        <Link to={`/properties?city=${city}`} key={city} className="group relative rounded-xl overflow-hidden shadow h-48 block cursor-pointer">
-                            <div className="absolute inset-0 bg-gradient-to-br from-green-800 to-slate-700 opacity-90 group-hover:opacity-100 transition"></div>
-                            <div className="absolute inset-0 flex flex-col items-center justify-center">
-                                <span className="text-white font-bold text-2xl tracking-wide">{city}</span>
-                                <span className="text-green-300 text-sm mt-1 group-hover:underline">View Properties →</span>
-                            </div>
+            <Section title="Latest Listings" text="Featured and freshly approved properties." link={{ to: '/properties', label: 'View all' }}>
+                {latest?.length === 0 ? (
+                    <EmptyState title="No listings yet" text="Be the first to post a property."
+                        action={<Link to="/dashboard/add-property" className="btn-primary">Post Property</Link>} />
+                ) : (
+                    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                        {latest ? latest.map(p => <PropertyCard key={p.id} property={p} />) : <CardSkeletons count={4} />}
+                    </div>
+                )}
+            </Section>
+
+
+            <Section title="Explore More" text="Tools that help you decide with confidence.">
+                <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                    {TOOLS.map(({ to, icon: Icon, title, text }) => (
+                        <Link key={to} to={to} className="card group p-5 transition hover:-translate-y-1 hover:border-brand-300 hover:shadow-lift">
+                            <span className="grid h-11 w-11 place-items-center rounded-xl bg-brand-50 text-brand-700 transition group-hover:bg-brand-700 group-hover:text-white"><Icon className="h-5 w-5" /></span>
+                            <h3 className="mt-3 font-extrabold">{title}</h3>
+                            <p className="mt-1 text-sm text-slate-500">{text}</p>
                         </Link>
                     ))}
                 </div>
-            </section>
+            </Section>
 
-            {/* Latest Listings */}
-            {featuredProperties.length > 0 && (
-                <section className="py-6 px-4 max-w-7xl mx-auto w-full">
-                    <div className="flex justify-between items-center mb-8">
-                        <div>
-                            <h2 className="text-3xl font-bold text-gray-900">Latest Listings</h2>
-                            <p className="text-gray-600">Freshly approved and ready to explore.</p>
-                        </div>
-                        <Link to="/properties" className="text-green-700 font-semibold hover:underline">View All →</Link>
+            {topCities.length > 0 && (
+                <Section title="Popular Cities" link={{ to: '/area-guides', label: 'All area guides' }}>
+                    <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+                        {topCities.map(city => (
+                            <Link key={city} to={`/properties?city=${encodeURIComponent(city)}`}
+                                className="group relative overflow-hidden rounded-2xl bg-gradient-to-br from-brand-700 to-brand-950 p-5 text-white transition hover:-translate-y-1 hover:shadow-lift">
+                                <MapPinned className="absolute -right-4 -top-4 h-24 w-24 text-white/10 transition group-hover:scale-110" />
+                                <div className="text-lg font-extrabold">{city}</div>
+                                <div className="mt-6 text-sm text-brand-200">{cityCounts[city] ?? 0} {cityCounts[city] === 1 ? 'property' : 'properties'}</div>
+                            </Link>
+                        ))}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {featuredProperties.map((item) => {
-                            const img = item.property_images?.find((i: any) => i.is_primary)?.image_url || item.property_images?.[0]?.image_url;
-                            return (
-                                <div key={item.id} className="bg-white rounded-xl shadow-sm border overflow-hidden group flex flex-col hover:shadow-md transition">
-                                    <div className="h-52 bg-gray-200 relative overflow-hidden">
-                                        {img ? <img src={img} alt={item.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform" /> : <div className="w-full h-full flex items-center justify-center text-gray-400">No Image</div>}
-                                        <div className="absolute top-3 left-3 bg-green-700/90 text-white text-xs font-bold px-3 py-1 rounded-full shadow-sm">For {item.purpose}</div>
-                                        {item.is_featured && (
-                                            <div className="absolute top-3 left-24 bg-yellow-500 text-white text-xs font-bold px-3 py-1 rounded-full shadow-sm">
-                                                Featured
-                                            </div>
-                                        )}
-                                        {item.is_verified && (
-                                            <div className="absolute top-3 right-3 bg-blue-600 text-white text-xs font-bold px-3 py-1 rounded-full shadow-sm flex items-center gap-1">
-                                                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                                                Verified
-                                            </div>
-                                        )}
-                                    </div>
-                                    <div className="p-4 flex flex-col flex-1">
-                                        <div className="text-xl font-bold text-green-700 mb-1">PKR {item.price?.toLocaleString()}</div>
-                                        <h3 className="font-bold text-gray-900 mb-1 line-clamp-1">{item.title}</h3>
-                                        <div className="text-sm text-gray-500 mb-3 flex-1">{item.city}</div>
-                                        <Link to={`/properties/${item.id}`}>
-                                            <Button className="w-full bg-gray-50 text-gray-900 border hover:bg-green-50 hover:text-green-700">View Details</Button>
-                                        </Link>
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
-                </section>
+                </Section>
             )}
 
-            {/* CTA */}
-            <section className="bg-green-50 py-16 px-4 mt-8">
-                <div className="max-w-4xl mx-auto text-center">
-                    <h2 className="text-3xl font-bold text-green-900 mb-4">Want to sell or rent out your property?</h2>
-                    <p className="text-green-700 mb-8 text-lg">Reach thousands of potential buyers and tenants on Zameengar.</p>
-                    <Link to="/dashboard/add-property">
-                        <Button className="bg-green-700 hover:bg-green-800 text-white px-8 py-6 rounded-full text-lg shadow-lg hover:shadow-xl transition">
-                            Post Your Property For Free
-                        </Button>
-                    </Link>
+            {recent.items.length > 0 && (
+                <Section title="Recently Viewed" text="Pick up where you left off.">
+                    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                        {recent.items.map(p => <PropertyCard key={p.id} property={p} />)}
+                    </div>
+                </Section>
+            )}
+
+            <Section title="Why Zameengar">
+                <div className="grid gap-5 md:grid-cols-3">
+                    {[
+                        { icon: ShieldCheck, title: 'Reviewed listings', text: 'Every ad is checked by our team before it goes live.' },
+                        { icon: Wallet, title: 'Free to list', text: 'Post your property with photos at no cost.' },
+                        { icon: Headset, title: 'Direct contact', text: 'Call, WhatsApp or message the advertiser yourself.' },
+                    ].map(({ icon: Icon, title, text }) => (
+                        <div key={title} className="card p-6">
+                            <Icon className="h-8 w-8 text-brand-600" />
+                            <h3 className="mt-3 text-lg font-extrabold">{title}</h3>
+                            <p className="mt-1 text-sm text-slate-500">{text}</p>
+                        </div>
+                    ))}
+                </div>
+            </Section>
+
+            <section className="container-x pb-16">
+                <div className="flex flex-col items-center justify-between gap-6 rounded-3xl bg-gradient-to-r from-brand-800 to-brand-950 px-6 py-10 text-center md:flex-row md:px-12 md:text-left">
+                    <div>
+                        <h2 className="text-2xl font-extrabold text-white sm:text-3xl">Want to sell or rent out your property?</h2>
+                        <p className="mt-2 text-brand-200">Reach buyers and tenants across Pakistan.</p>
+                    </div>
+                    <Link to="/dashboard/add-property" className="btn-accent !px-7 !py-3.5">Post Your Property For Free</Link>
                 </div>
             </section>
-
-            {/* Footer */}
-            <Footer />
-        </div>
+        </>
     );
 }

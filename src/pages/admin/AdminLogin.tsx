@@ -1,63 +1,50 @@
-import React, { useState } from 'react';
+import { isStaff } from '../../lib/roles';
+import { useState } from 'react';
+import { Link, Navigate } from 'react-router-dom';
+import { Alert, AuthShell, PasswordInput } from '../../components/AuthShell';
+import { Spinner } from '../../components/ui/bits';
+import { useAuth } from '../../contexts/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { useNavigate } from 'react-router-dom';
-import { Button } from '../../components/ui/button';
 
 export default function AdminLogin() {
+    const { session, profile, isLoading, signOut } = useAuth();
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [loading, setLoading] = useState(false);
-    const [errorMsg, setErrorMsg] = useState('');
-    const navigate = useNavigate();
+    const [error, setError] = useState('');
 
-    const handleLogin = async (e: React.FormEvent) => {
+    const submit = async (e: React.FormEvent) => {
         e.preventDefault();
         setLoading(true);
-        setErrorMsg('');
-        const { error, data } = await supabase.auth.signInWithPassword({ email, password });
-
-        if (error) {
-            setErrorMsg(error.message);
-        } else {
-            // Check auth profile role
-            const { data: profile } = await supabase.from('profiles').select('role').eq('id', data.user.id).single();
-            if (profile?.role === 'admin') {
-                navigate('/admin');
-            } else {
-                await supabase.auth.signOut();
-                setErrorMsg("Unauthorized. You must be an admin.");
-            }
-        }
+        setError('');
+        const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+        if (error) setError(error.message);
         setLoading(false);
     };
 
+    if (isLoading) return <Spinner />;
+    if (isStaff(profile)) return <Navigate to="/admin" replace />;
+
     return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-900 px-4">
-            <div className="w-full max-w-md bg-white rounded-lg shadow-sm border p-8">
-                <h2 className="text-2xl font-bold text-center text-gray-900 mb-6">Zameengar Admin Login</h2>
-                {errorMsg && <div className="bg-red-50 text-red-600 p-3 rounded mb-4 text-sm">{errorMsg}</div>}
-                <form onSubmit={handleLogin} className="space-y-4">
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700">Admin Email</label>
-                        <input
-                            type="email" required
-                            value={email} onChange={e => setEmail(e.target.value)}
-                            className="mt-1 block w-full border-gray-300 rounded-md shadow-sm border p-2 focus:ring-green-500 focus:border-green-500"
-                        />
+        <div className="min-h-screen bg-brand-950 pt-10">
+            <AuthShell title="Admin login" subtitle="Zameengar administration">
+                {session ? (
+                    <div className="space-y-3 text-center">
+                        <Alert error="This account does not have administrator access." />
+                        <button onClick={signOut} className="btn-dark w-full">Sign out</button>
+                        <Link to="/" className="block text-sm font-bold text-brand-700">Back to website</Link>
                     </div>
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700">Password</label>
-                        <input
-                            type="password" required
-                            value={password} onChange={e => setPassword(e.target.value)}
-                            className="mt-1 block w-full border-gray-300 rounded-md shadow-sm border p-2 focus:ring-green-500 focus:border-green-500"
-                        />
-                    </div>
-                    <Button type="submit" disabled={loading} className="w-full bg-gray-900 hover:bg-black mt-2">
-                        {loading ? 'Authenticating...' : 'Login to Admin'}
-                    </Button>
-                </form>
-            </div>
+                ) : (
+                    <form onSubmit={submit} className="space-y-4">
+                        <Alert error={error} />
+                        <label className="block"><span className="label">Admin email</span>
+                            <input className="input" type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} />
+                        </label>
+                        <PasswordInput label="Password" autoComplete="current-password" value={password} onChange={setPassword} />
+                        <button type="submit" disabled={loading} className="btn-dark w-full">{loading ? 'Authenticating…' : 'Log in'}</button>
+                    </form>
+                )}
+            </AuthShell>
         </div>
     );
 }

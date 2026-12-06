@@ -1,91 +1,93 @@
 import { useEffect, useState } from 'react';
-import { supabase } from '../../lib/supabase';
-import { Users, Home, AlertCircle, FileText } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { Users, Home, Clock, Flag, CheckCircle2, MessageSquare } from 'lucide-react';
+import { PageHeader, StatCard } from '../../components/ui/bits';
+import { supabase } from '../../lib/supabase';
+import { countBy } from '../../lib/hooks';
+import { formatPrice, timeAgo } from '../../lib/format';
 
-export default function AdminDashboard() {
-    const [stats, setStats] = useState({ users: 0, properties: 0, pending: 0, reports: 0 });
-    const [recentProperties, setRecentProperties] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
+interface Row {
+    id: string;
+    title: string;
+    city: string;
+    price: number;
+    status: string;
+    created_at: string;
+    owner: { full_name: string | null } | null;
+}
 
-    useEffect(() => {
-        fetchStats();
-    }, []);
-
-    const fetchStats = async () => {
-        setLoading(true);
-        const [usersRes, propertiesRes, pendingRes, reportsRes, recentRes] = await Promise.all([
-            supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'user'),
-            supabase.from('properties').select('id', { count: 'exact', head: true }),
-            supabase.from('properties').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-            supabase.from('property_reports').select('id', { count: 'exact', head: true }).eq('status', 'reviewing'),
-            supabase.from('properties').select('*, owner:profiles!properties_owner_id_fkey(full_name)').eq('status', 'pending').order('created_at', { ascending: false }).limit(5),
-        ]);
-
-        setStats({
-            users: usersRes.count || 0,
-            properties: propertiesRes.count || 0,
-            pending: pendingRes.count || 0,
-            reports: reportsRes.count || 0,
-        });
-
-        if (recentRes.data) setRecentProperties(recentRes.data);
-        setLoading(false);
-    };
-
-    const statCards = [
-        { label: 'Total Users', value: stats.users, icon: <Users className="text-blue-500 w-6 h-6" />, color: 'text-blue-600' },
-        { label: 'Total Properties', value: stats.properties, icon: <Home className="text-indigo-500 w-6 h-6" />, color: 'text-indigo-600' },
-        { label: 'Pending Approval', value: stats.pending, icon: <AlertCircle className="text-yellow-500 w-6 h-6" />, color: 'text-yellow-600' },
-        { label: 'Active Reports', value: stats.reports, icon: <FileText className="text-red-500 w-6 h-6" />, color: 'text-red-600' },
-    ];
-
+function Bars({ title, data }: { title: string; data: Record<string, number> }) {
+    const rows = Object.entries(data).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const max = Math.max(1, ...rows.map(r => r[1]));
     return (
-        <div className="p-8">
-            <div className="mb-8">
-                <h1 className="text-3xl font-bold text-gray-900">Admin Overview</h1>
-                <p className="text-gray-600">Real-time platform statistics.</p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-                {statCards.map((card) => (
-                    <div key={card.label} className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
-                        <div className="flex justify-between items-center mb-4">
-                            <h3 className="text-gray-600 font-medium">{card.label}</h3>
-                            {card.icon}
-                        </div>
-                        <div className={`text-3xl font-bold ${loading ? 'text-gray-300 animate-pulse' : 'text-gray-900'}`}>
-                            {loading ? '...' : card.value}
-                        </div>
+        <div className="card p-5">
+            <h2 className="mb-4 text-lg font-extrabold">{title}</h2>
+            {!rows.length && <p className="text-sm text-slate-400">No data yet.</p>}
+            <div className="space-y-3">
+                {rows.map(([label, value]) => (
+                    <div key={label} className="grid grid-cols-[100px_1fr_32px] items-center gap-3 text-sm">
+                        <span className="truncate capitalize">{label}</span>
+                        <span className="h-2.5 rounded-full bg-slate-100"><span className="block h-full rounded-full bg-brand-600" style={{ width: `${(value / max) * 100}%` }} /></span>
+                        <span className="text-right font-bold">{value}</span>
                     </div>
                 ))}
             </div>
+        </div>
+    );
+}
 
-            <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
-                <div className="flex justify-between items-center mb-4">
-                    <h2 className="text-xl font-bold text-gray-900">Properties Awaiting Approval</h2>
-                    <Link to="/admin/properties" className="text-sm text-green-700 hover:underline font-medium">View All →</Link>
-                </div>
-                {loading ? (
-                    <p className="text-gray-400">Loading...</p>
-                ) : recentProperties.length === 0 ? (
-                    <p className="text-gray-500">No properties are currently pending approval.</p>
-                ) : (
-                    <div className="divide-y">
-                        {recentProperties.map((item) => (
-                            <div key={item.id} className="py-3 flex justify-between items-center">
-                                <div>
-                                    <div className="font-medium text-gray-900">{item.title}</div>
-                                    <div className="text-sm text-gray-500">By {item.owner?.full_name || 'Unknown'} · {item.city} · PKR {item.price?.toLocaleString()}</div>
+export default function AdminDashboard() {
+    const [rows, setRows] = useState<Row[] | null>(null);
+    const [counts, setCounts] = useState({ users: 0, reports: 0, inquiries: 0 });
+
+    useEffect(() => {
+        Promise.all([
+            supabase.from('properties').select('id, title, city, price, status, created_at, owner:profiles!properties_owner_id_fkey(full_name)').order('created_at', { ascending: false }),
+            supabase.from('profiles').select('id', { count: 'exact', head: true }),
+            supabase.from('property_reports').select('id', { count: 'exact', head: true }).eq('status', 'reviewing'),
+            supabase.from('inquiries').select('id', { count: 'exact', head: true }),
+        ]).then(([props, users, reports, inquiries]) => {
+            setRows((props.data ?? []) as unknown as Row[]);
+            setCounts({ users: users.count ?? 0, reports: reports.count ?? 0, inquiries: inquiries.count ?? 0 });
+        });
+    }, []);
+
+    const count = (status: string) => rows?.filter(r => r.status === status).length ?? 0;
+    const pending = rows?.filter(r => r.status === 'pending') ?? [];
+
+    return (
+        <>
+            <PageHeader title="Admin overview" text="Live platform statistics." />
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                <StatCard label="Users" icon={Users} value={counts.users} />
+                <StatCard label="Properties" icon={Home} value={rows?.length ?? '…'} hint={`${count('sold')} sold · ${count('rejected')} rejected`} />
+                <StatCard label="Live listings" icon={CheckCircle2} value={count('approved')} />
+                <StatCard label="Pending approval" icon={Clock} value={count('pending')} hint={<Link to="/admin/properties/pending" className="text-brand-700 underline">Review now</Link>} />
+                <StatCard label="Open reports" icon={Flag} value={counts.reports} hint={<Link to="/admin/reports" className="text-brand-700 underline">View reports</Link>} />
+                <StatCard label="Inquiries sent" icon={MessageSquare} value={counts.inquiries} />
+            </div>
+
+            <div className="mt-6 grid gap-5 lg:grid-cols-2">
+                <Bars title="Listings by city" data={countBy(rows ?? [], r => r.city)} />
+                <Bars title="Listings by status" data={countBy(rows ?? [], r => r.status)} />
+            </div>
+
+            <div className="card mt-6 p-5">
+                <h2 className="mb-2 text-lg font-extrabold">Awaiting approval</h2>
+                {!pending.length ? <p className="py-3 text-sm text-slate-500">Nothing is waiting for review.</p> : (
+                    <ul className="divide-y divide-slate-100">
+                        {pending.slice(0, 6).map(p => (
+                            <li key={p.id} className="flex items-center justify-between gap-3 py-3">
+                                <div className="min-w-0">
+                                    <div className="truncate font-bold text-ink">{p.title}</div>
+                                    <div className="text-xs text-slate-500">{p.owner?.full_name || 'Unknown'} · {p.city} · {formatPrice(p.price)} · {timeAgo(p.created_at)}</div>
                                 </div>
-                                <Link to="/admin/properties">
-                                    <span className="text-xs bg-yellow-100 text-yellow-800 px-2 py-1 rounded font-medium">Pending</span>
-                                </Link>
-                            </div>
+                                <Link to={`/properties/${p.id}`} className="btn-primary btn-sm">Review</Link>
+                            </li>
                         ))}
-                    </div>
+                    </ul>
                 )}
             </div>
-        </div>
+        </>
     );
 }

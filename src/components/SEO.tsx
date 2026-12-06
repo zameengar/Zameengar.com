@@ -5,9 +5,10 @@ interface SEOProps {
     description: string;
     url: string;
     image?: string;
+    noIndex?: boolean;
 }
 
-export default function SEO({ title, description, url, image = 'https://zameengar.com/og-image.png' }: SEOProps) {
+export default function SEO({ title, description, url, image = 'https://zameengar.com/og-image.png', noIndex }: SEOProps) {
     const fullTitle = `${title} | Zameengar`;
 
     return (
@@ -16,6 +17,7 @@ export default function SEO({ title, description, url, image = 'https://zameenga
             <title>{fullTitle}</title>
             <meta name="description" content={description} />
             <link rel="canonical" href={url} />
+            {noIndex && <meta name="robots" content="noindex" />}
 
             {/* Open Graph metadata */}
             <meta property="og:title" content={fullTitle} />

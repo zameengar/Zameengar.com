@@ -1,100 +1,74 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Flag } from 'lucide-react';
+import { PageHeader, Spinner, StatusBadge, EmptyState } from '../../components/ui/bits';
+import { useUI } from '../../contexts/UIContext';
 import { supabase } from '../../lib/supabase';
-import { Button } from '../../components/ui/button';
+import { formatDate } from '../../lib/format';
+
+interface Report {
+    id: string;
+    reason: string;
+    description: string | null;
+    status: string;
+    created_at: string;
+    property: { id: string; title: string; status: string } | null;
+    reporter: { full_name: string | null; email: string | null } | null;
+}
 
 export default function AdminReports() {
-    const [reports, setReports] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
+    const { toast, confirm } = useUI();
+    const [reports, setReports] = useState<Report[] | null>(null);
 
-    useEffect(() => {
-        fetchReports();
-    }, []);
-
-    const fetchReports = async () => {
-        setLoading(true);
-        const { data, error } = await supabase
-            .from('property_reports')
-            .select(`
-                *,
-                property:properties(id, title),
-                reporter:profiles!property_reports_reported_by_fkey(full_name, email)
-            `)
+    const load = useCallback(async () => {
+        const { data, error } = await supabase.from('property_reports')
+            .select('*, property:properties(id, title, status), reporter:profiles!property_reports_reported_by_fkey(full_name, email)')
             .order('created_at', { ascending: false });
+        if (error) toast(error.message, 'error');
+        setReports((data ?? []) as Report[]);
+    }, [toast]);
 
-        if (!error && data) {
-            setReports(data);
-        }
-        setLoading(false);
+    useEffect(() => { load(); }, [load]);
+
+    const resolve = async (report: Report) => {
+        const { error } = await supabase.from('property_reports').update({ status: 'resolved', resolved_at: new Date().toISOString() }).eq('id', report.id);
+        if (error) return toast(error.message, 'error');
+        toast('Report resolved.');
+        load();
     };
 
-    const handleResolve = async (id: string) => {
-        const { error } = await supabase.from('property_reports').update({
-            status: 'resolved',
-            resolved_at: new Date().toISOString()
-        }).eq('id', id);
-
-        if (!error) {
-            fetchReports();
-        } else {
-            alert('Error updating report: ' + error.message);
-        }
+    const takeDown = async (report: Report) => {
+        if (!report.property || !(await confirm({ title: 'Take down this listing?', message: report.property.title, danger: true, confirmLabel: 'Take down' }))) return;
+        const { error } = await supabase.from('properties').update({ status: 'rejected', rejection_reason: `Reported: ${report.reason}` }).eq('id', report.property.id);
+        if (error) return toast(error.message, 'error');
+        resolve(report);
     };
 
     return (
-        <div className="p-8">
-            <h1 className="text-3xl font-bold text-gray-900 mb-8">Property Reports</h1>
-
-            <div className="bg-white rounded-xl border shadow-sm">
-                {loading ? (
-                    <div className="p-8 text-center text-gray-500">Loading reports...</div>
-                ) : reports.length === 0 ? (
-                    <div className="p-8 text-center text-gray-500">No reports found.</div>
-                ) : (
-                    <table className="w-full text-left text-sm text-gray-600">
-                        <thead className="bg-gray-50 text-gray-900 border-b">
-                            <tr>
-                                <th className="p-4 font-semibold">Reported Property</th>
-                                <th className="p-4 font-semibold">Reason</th>
-                                <th className="p-4 font-semibold">Reporter</th>
-                                <th className="p-4 font-semibold">Status</th>
-                                <th className="p-4 font-semibold">Date</th>
-                                <th className="p-4 font-semibold text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {reports.map((item) => (
-                                <tr key={item.id} className="border-b last:border-b-0 hover:bg-gray-50">
-                                    <td className="p-4">
-                                        <div className="font-medium text-gray-900">{item.property?.title || 'Unknown'}</div>
-                                        <div className="text-xs text-blue-600 cursor-pointer" onClick={() => window.open(`/properties/${item.property?.id}`, '_blank')}>View Property</div>
-                                    </td>
-                                    <td className="p-4">
-                                        <div className="font-medium">{item.reason}</div>
-                                        <div className="text-xs text-gray-500 truncate max-w-[200px]" title={item.description}>{item.description}</div>
-                                    </td>
-                                    <td className="p-4">
-                                        <div>{item.reporter?.full_name || 'Unknown User'}</div>
-                                        <div className="text-xs">{item.reporter?.email}</div>
-                                    </td>
-                                    <td className="p-4">
-                                        <span className={`px-2 py-1 rounded text-xs font-medium ${item.status === 'resolved' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-                                            {item.status.charAt(0).toUpperCase() + item.status.slice(1)}
-                                        </span>
-                                    </td>
-                                    <td className="p-4">{new Date(item.created_at).toLocaleDateString()}</td>
-                                    <td className="p-4 text-right">
-                                        {item.status !== 'resolved' && (
-                                            <Button size="sm" onClick={() => handleResolve(item.id)} className="bg-green-700 hover:bg-green-800">
-                                                Mark Resolved
-                                            </Button>
-                                        )}
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                )}
-            </div>
-        </div>
+        <>
+            <PageHeader title="Reports" />
+            {!reports ? <Spinner /> : !reports.length ? <EmptyState icon={Flag} title="No reports" /> : (
+                <div className="space-y-3">
+                    {reports.map(r => (
+                        <article key={r.id} className="card flex flex-col gap-3 p-5 sm:flex-row sm:items-center">
+                            <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2"><StatusBadge status={r.status} /><b className="text-ink">{r.reason}</b></div>
+                                {r.property
+                                    ? <Link to={`/properties/${r.property.id}`} className="mt-1 block truncate text-sm font-semibold text-brand-700 hover:underline">{r.property.title}</Link>
+                                    : <p className="mt-1 text-sm text-slate-400">Listing removed</p>}
+                                {r.description && <p className="mt-1 break-words text-sm">{r.description}</p>}
+                                <p className="mt-1 text-xs text-slate-400">By {r.reporter?.full_name || 'Unknown'} ({r.reporter?.email ?? '—'}) · {formatDate(r.created_at)}</p>
+                            </div>
+                            {r.status !== 'resolved' && (
+                                <div className="flex gap-2">
+                                    {r.property?.status === 'approved' && <button onClick={() => takeDown(r)} className="btn-outline btn-sm !text-red-600">Take down listing</button>}
+                                    <button onClick={() => resolve(r)} className="btn-primary btn-sm">Mark resolved</button>
+                                </div>
+                            )}
+                        </article>
+                    ))}
+                </div>
+            )}
+        </>
     );
 }

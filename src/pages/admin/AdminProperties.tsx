@@ -1,177 +1,160 @@
-import { useEffect, useState } from 'react';
-import { supabase } from '../../lib/supabase';
-import { CheckSquare, XSquare } from 'lucide-react';
-import { Button } from '../../components/ui/button';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Search, Pencil, Trash2, Eye, Download, RotateCcw, PlusCircle } from 'lucide-react';
+import { PageHeader, Spinner, StatusBadge, EmptyState } from '../../components/ui/bits';
+import { useUI } from '../../contexts/UIContext';
+import { supabase } from '../../lib/supabase';
+import { formatDate, formatPrice } from '../../lib/format';
+import { deleteProperty, trashProperty } from '../../lib/properties';
+import { downloadCSV, PROPERTY_CSV_COLUMNS, toCSV } from '../../lib/features';
+import type { Property } from '../../lib/types';
 
-export default function AdminProperties() {
-    const [properties, setProperties] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [filter, setFilter] = useState('pending');
-    const [searchAdId, setSearchAdId] = useState('');
-    const [activeSearch, setActiveSearch] = useState('');
+type AdminRow = Property & { owner: { full_name: string | null; email: string | null } | null };
+
+export default function AdminProperties({ initialFilter = 'all' }: { initialFilter?: string }) {
+    const { toast, confirm, prompt } = useUI();
+    const [filter, setFilter] = useState(initialFilter);
+    const [input, setInput] = useState('');
+    const [search, setSearch] = useState('');
+    const [rows, setRows] = useState<AdminRow[] | null>(null);
+    const [selected, setSelected] = useState<string[]>([]);
+
+    const load = useCallback(async () => {
+        let query = supabase.from('properties')
+            .select('*, owner:profiles!properties_owner_id_fkey(full_name, email)')
+            .order('created_at', { ascending: false });
+        query = filter === 'all' ? query.neq('status', 'trashed') : query.eq('status', filter);
+        const term = search.replace(/[,()"\\%*]/g, ' ').trim();
+        const adId = term.match(/^#?(\d{1,9})$/)?.[1];
+        if (adId) query = query.eq('ad_id', Number(adId));
+        else if (term) query = query.or(`title.ilike.%${term}%,city.ilike.%${term}%`);
+        const { data, error } = await query;
+        if (error) toast(`Error fetching properties: ${error.message}`, 'error');
+        setRows((data ?? []) as AdminRow[]);
+        setSelected([]);
+    }, [filter, search, toast]);
 
     useEffect(() => {
-        fetchProperties();
-    }, [filter, activeSearch]);
+        setRows(null);
+        load();
+    }, [load]);
 
-    const fetchProperties = async () => {
-        setLoading(true);
-        let query = supabase
-            .from('properties')
-            .select(`*, owner:profiles (full_name, email)`)
-            .order('created_at', { ascending: false });
+    const update = async (id: string, changes: Record<string, unknown>, message: string) => {
+        const { error } = await supabase.from('properties').update(changes).eq('id', id);
+        if (error) return toast(error.message, 'error');
+        toast(message);
+        load();
+    };
 
-        if (filter !== 'all') {
-            query = query.eq('status', filter);
+    const bulk = async (changes: Record<string, unknown>, label: string) => {
+        if (!(await confirm({ title: `${label} ${selected.length} listing(s)?`, confirmLabel: label }))) return;
+        const { data, error } = await supabase.from('properties').update(changes).in('id', selected).select('id');
+        if (error) return toast(error.message, 'error');
+        toast(`${data?.length ?? 0} listing(s) updated.`);
+        load();
+    };
+
+    const reject = async (row: AdminRow) => {
+        const reason = await prompt({ title: row.status === 'approved' ? 'Take down listing' : 'Reject listing', input: { label: 'Reason shown to the owner' }, confirmLabel: 'Reject', danger: true });
+        if (reason !== null) update(row.id, { status: 'rejected', rejection_reason: reason.trim() || 'Does not meet listing requirements' }, 'Listing rejected.');
+    };
+
+    const remove = async (row: AdminRow) => {
+        const forever = row.status === 'trashed';
+        if (!(await confirm({ title: forever ? 'Delete forever?' : 'Move to recycle bin?', message: forever ? `“${row.title}” will be permanently removed.` : row.title, confirmLabel: forever ? 'Delete forever' : 'Move to bin', danger: true }))) return;
+        try {
+            if (!forever && await trashProperty(row.id)) toast('Moved to recycle bin.');
+            else {
+                await deleteProperty(row.id);
+                toast('Property deleted.');
+            }
+            load();
+        } catch (e) {
+            toast((e as Error).message, 'error');
         }
-
-        if (activeSearch) {
-            query = query.eq('ad_id', activeSearch.trim());
-        }
-
-        const { data, error } = await query;
-        if (error) {
-            console.error('Admin fetch properties error:', error);
-            alert('Error fetching properties: ' + error.message);
-        }
-        if (data) setProperties(data);
-        setLoading(false);
-    };
-
-    const handleApprove = async (id: string) => {
-        const { error } = await supabase.from('properties').update({ status: 'approved' }).eq('id', id);
-        if (!error) fetchProperties();
-        else alert('Error: ' + error.message);
-    };
-
-    const handleReject = async (id: string) => {
-        const reason = prompt('Enter rejection reason (optional):') || 'Does not meet listing requirements';
-        const { error } = await supabase.from('properties').update({ status: 'rejected', rejection_reason: reason }).eq('id', id);
-        if (!error) fetchProperties();
-        else alert('Error: ' + error.message);
-    };
-
-    const toggleFeature = async (id: string, is_featured: boolean) => {
-        const { error } = await supabase.from('properties').update({ is_featured }).eq('id', id);
-        if (!error) fetchProperties();
-        else alert('Error: ' + error.message);
-    };
-
-    const toggleVerify = async (id: string, is_verified: boolean) => {
-        const { error } = await supabase.from('properties').update({ is_verified }).eq('id', id);
-        if (!error) fetchProperties();
-        else alert('Error: ' + error.message);
     };
 
     return (
-        <div className="p-8">
-            <h1 className="text-3xl font-bold text-gray-900 mb-6">Properties Management</h1>
-
-            {/* Filter Tabs & Search */}
-            <div className="flex flex-col xl:flex-row gap-4 mb-6 justify-between xl:items-center">
-                <div className="flex gap-2 flex-wrap">
-                    {['pending', 'approved', 'rejected', 'all'].map(f => (
-                        <button
-                            key={f}
-                            onClick={() => setFilter(f)}
-                            className={`px-4 py-2 rounded-lg font-medium text-sm capitalize ${filter === f ? 'bg-green-700 text-white' : 'bg-white border text-gray-700 hover:bg-gray-50'}`}
-                        >
-                            {f === 'all' ? 'All Properties' : f}
-                        </button>
+        <>
+            <PageHeader title="Properties" action={
+                <div className="flex flex-wrap gap-2">
+                <button disabled={!rows?.length} className="btn-outline" onClick={() => downloadCSV('properties.csv', toCSV(
+                    rows!.map(r => ({ ...r, owner_name: r.owner?.full_name, owner_email: r.owner?.email })) as unknown as Record<string, unknown>[],
+                    ['ad_id', ...PROPERTY_CSV_COLUMNS, 'status', 'owner_name', 'owner_email', 'created_at']))}>
+                    <Download className="h-4 w-4" /> Export CSV
+                </button>
+                <Link to="/admin/add-property" className="btn-primary"><PlusCircle className="h-4 w-4" /> Add property</Link>
+                </div>
+            } />
+            <div className="mb-5 flex flex-col justify-between gap-3 lg:flex-row">
+                <div className="flex flex-wrap gap-2">
+                    {['all', 'pending', 'approved', 'rejected', 'sold', 'trashed'].map(f => (
+                        <button key={f} onClick={() => setFilter(f)} className={`capitalize ${filter === f ? 'chip-on' : 'chip-off'}`}>{f === 'trashed' ? 'Recycle bin' : f}</button>
                     ))}
                 </div>
-                <div className="flex gap-2">
-                    <input
-                        type="number"
-                        value={searchAdId}
-                        onChange={e => setSearchAdId(e.target.value)}
-                        placeholder="Search Ad ID..."
-                        className="px-4 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-green-500"
-                        onKeyDown={e => e.key === 'Enter' && setActiveSearch(searchAdId)}
-                    />
-                    <Button onClick={() => setActiveSearch(searchAdId)} className="bg-slate-800 text-white hover:bg-slate-900">Search</Button>
-                    {activeSearch && <Button onClick={() => { setSearchAdId(''); setActiveSearch(''); }} variant="outline">Clear</Button>}
-                </div>
+                <form onSubmit={e => { e.preventDefault(); setSearch(input); }} className="flex gap-2">
+                    <input className="input" placeholder="Title, city or Ad ID" aria-label="Search properties" value={input} onChange={e => { setInput(e.target.value); if (!e.target.value) setSearch(''); }} />
+                    <button className="btn-dark" aria-label="Search"><Search className="h-4 w-4" /></button>
+                </form>
             </div>
 
-            <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto">
-                {loading ? (
-                    <div className="p-8 text-center text-gray-500">Loading properties...</div>
-                ) : properties.length === 0 ? (
-                    <div className="p-8 text-center text-gray-500">
-                        No {filter} properties found.
-                    </div>
-                ) : (
-                    <table className="w-full text-left text-sm text-gray-600">
-                        <thead className="bg-gray-100 text-gray-900 border-b">
+            {selected.length > 0 && (
+                <div className="card mb-3 flex flex-wrap items-center gap-2 p-3 text-sm">
+                    <b className="mr-2">{selected.length} selected</b>
+                    <button className="btn-primary btn-sm" onClick={() => bulk({ status: 'approved', rejection_reason: null, published_at: new Date().toISOString() }, 'Approve')}>Approve</button>
+                    <button className="btn-outline btn-sm" onClick={() => bulk({ status: 'rejected', rejection_reason: 'Does not meet listing requirements' }, 'Reject')}>Reject</button>
+                    <button className="btn-outline btn-sm" onClick={() => bulk({ is_featured: true }, 'Feature')}>Feature</button>
+                    <button className="btn-outline btn-sm" onClick={() => bulk({ is_featured: false }, 'Unfeature')}>Unfeature</button>
+                    <button className="btn-outline btn-sm" onClick={() => bulk({ is_verified: true }, 'Verify')}>Verify</button>
+                    <button className="btn-outline btn-sm !text-red-600" onClick={() => bulk({ status: 'trashed' }, 'Move to bin')}>Move to bin</button>
+                </div>
+            )}
+
+            {!rows ? <Spinner /> : !rows.length ? <EmptyState title="No properties found" /> : (
+                <div className="card overflow-x-auto">
+                    <table className="w-full min-w-[820px] text-sm">
+                        <thead className="bg-slate-50">
                             <tr>
-                                <th className="p-4 font-semibold">Ad ID</th>
-                                <th className="p-4 font-semibold">Property Title</th>
-                                <th className="p-4 font-semibold">Owner</th>
-                                <th className="p-4 font-semibold">Price</th>
-                                <th className="p-4 font-semibold">Status</th>
-                                <th className="p-4 font-semibold">Date</th>
-                                <th className="p-4 font-semibold text-right">Actions</th>
+                                <th className="th w-10"><input type="checkbox" aria-label="Select all" className="h-4 w-4 accent-brand-700" checked={selected.length === rows.length} onChange={e => setSelected(e.target.checked ? rows.map(r => r.id) : [])} /></th>
+                                {['Property', 'Owner', 'Price', 'Status', 'Actions'].map(h => <th key={h} className="th">{h}</th>)}
                             </tr>
                         </thead>
                         <tbody>
-                            {properties.map((item) => (
-                                <tr key={item.id} className="border-b last:border-b-0 hover:bg-gray-50 transition">
-                                    <td className="p-4 font-bold text-gray-900">#{item.ad_id || '-'}</td>
-                                    <td className="p-4 font-medium text-gray-900 max-w-[200px] truncate">{item.title}</td>
-                                    <td className="p-4">
-                                        <div>{item.owner?.full_name || 'Unknown'}</div>
-                                        <div className="text-xs text-gray-400">{item.owner?.email}</div>
+                            {rows.map(p => (
+                                <tr key={p.id} className="border-t border-slate-100">
+                                    <td className="td"><input type="checkbox" aria-label={`Select ${p.title}`} className="h-4 w-4 accent-brand-700" checked={selected.includes(p.id)} onChange={e => setSelected(s => e.target.checked ? [...s, p.id] : s.filter(i => i !== p.id))} /></td>
+                                    <td className="td max-w-[260px]">
+                                        <div className="truncate font-bold text-ink" title={p.title}>{p.title}</div>
+                                        <div className="text-xs text-slate-400">{p.ad_id ? `#${p.ad_id} · ` : ''}{p.city} · {formatDate(p.created_at)}</div>
                                     </td>
-                                    <td className="p-4">PKR {item.price?.toLocaleString()}</td>
-                                    <td className="p-4">
-                                        <span className={`px-2 py-1 rounded text-xs font-medium ${item.status === 'approved' ? 'bg-green-100 text-green-800' :
-                                            item.status === 'rejected' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800'
-                                            }`}>
-                                            {item.status.charAt(0).toUpperCase() + item.status.slice(1)}
-                                        </span>
+                                    <td className="td">
+                                        <div>{p.owner?.full_name || 'Unknown'}</div>
+                                        <div className="text-xs text-slate-400">{p.owner?.email}</div>
                                     </td>
-                                    <td className="p-4">{new Date(item.created_at).toLocaleDateString()}</td>
-                                    <td className="p-4 text-right whitespace-nowrap">
-                                        <Link to={`/properties/${item.id}`} target="_blank">
-                                            <Button variant="ghost" size="sm" className="text-blue-600 hover:bg-blue-50 mr-1">View</Button>
-                                        </Link>
-                                        {item.status === 'pending' && (
-                                            <>
-                                                <Button variant="ghost" size="sm" onClick={() => handleApprove(item.id)} className="text-green-600 hover:bg-green-50">
-                                                    <CheckSquare className="w-4 h-4 mr-1" /> Approve
-                                                </Button>
-                                                <Button variant="ghost" size="sm" onClick={() => handleReject(item.id)} className="text-red-600 hover:bg-red-50">
-                                                    <XSquare className="w-4 h-4 mr-1" /> Reject
-                                                </Button>
-                                            </>
-                                        )}
-                                        {item.status === 'approved' && (
-                                            <>
-                                                <Button variant="ghost" size="sm" onClick={() => toggleFeature(item.id, !item.is_featured)} className="text-yellow-600 hover:bg-yellow-50 mr-1">
-                                                    {item.is_featured ? 'Unfeature' : 'Feature'}
-                                                </Button>
-                                                <Button variant="ghost" size="sm" onClick={() => toggleVerify(item.id, !item.is_verified)} className="text-blue-600 hover:bg-blue-50 mr-1">
-                                                    {item.is_verified ? 'Unverify' : 'Verify'}
-                                                </Button>
-                                                <Button variant="ghost" size="sm" onClick={() => handleReject(item.id)} className="text-red-600 hover:bg-red-50">
-                                                    <XSquare className="w-4 h-4 mr-1" /> Revoke
-                                                </Button>
-                                            </>
-                                        )}
-                                        {item.status === 'rejected' && (
-                                            <Button variant="ghost" size="sm" onClick={() => handleApprove(item.id)} className="text-green-600 hover:bg-green-50">
-                                                <CheckSquare className="w-4 h-4 mr-1" /> Approve
-                                            </Button>
-                                        )}
+                                    <td className="td whitespace-nowrap font-semibold">{formatPrice(p.price)}</td>
+                                    <td className="td"><StatusBadge status={p.status} /></td>
+                                    <td className="td">
+                                        <div className="flex flex-wrap gap-1.5">
+                                            <Link to={`/properties/${p.id}`} className="btn-outline btn-sm" aria-label="View"><Eye className="h-4 w-4" /></Link>
+                                            <Link to={`/admin/properties/edit/${p.id}`} className="btn-outline btn-sm" aria-label="Edit"><Pencil className="h-4 w-4" /></Link>
+                                            {p.status === 'trashed' && <button onClick={() => update(p.id, { status: (p as { previous_status?: string }).previous_status || 'pending' }, 'Listing restored.')} className="btn-primary btn-sm"><RotateCcw className="h-4 w-4" /> Restore</button>}
+                                            {p.status !== 'approved' && p.status !== 'trashed' && <button onClick={() => update(p.id, { status: 'approved', rejection_reason: null, published_at: new Date().toISOString() }, 'Listing approved.')} className="btn-primary btn-sm">Approve</button>}
+                                            {p.status === 'approved' && (
+                                                <>
+                                                    <button onClick={() => update(p.id, { is_featured: !p.is_featured }, p.is_featured ? 'Removed from featured.' : 'Marked as featured.')} className="btn-outline btn-sm">{p.is_featured ? 'Unfeature' : 'Feature'}</button>
+                                                    <button onClick={() => update(p.id, { is_verified: !p.is_verified }, p.is_verified ? 'Verification removed.' : 'Marked as verified.')} className="btn-outline btn-sm">{p.is_verified ? 'Unverify' : 'Verify'}</button>
+                                                </>
+                                            )}
+                                            {(p.status === 'pending' || p.status === 'approved') && <button onClick={() => reject(p)} className="btn-outline btn-sm !text-red-600">{p.status === 'approved' ? 'Revoke' : 'Reject'}</button>}
+                                            <button onClick={() => remove(p)} className="btn-outline btn-sm !text-red-600" aria-label="Delete"><Trash2 className="h-4 w-4" /></button>
+                                        </div>
                                     </td>
                                 </tr>
                             ))}
                         </tbody>
                     </table>
-                )}
-            </div>
-        </div>
+                </div>
+            )}
+        </>
     );
 }
